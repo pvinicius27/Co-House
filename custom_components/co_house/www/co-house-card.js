@@ -64,6 +64,7 @@ class CoHouseCard extends HTMLElement {
   }
 
   setConfig(config) {
+    this._ultimaAssinatura = null;
     this._cardConfig = config || {};
     this._config = { ...(this._casaConfig || {}), ...this._cardConfig };
     this._imageRatio = this._numCfg("aspect_ratio", 0) || this._imageRatio;
@@ -86,6 +87,7 @@ class CoHouseCard extends HTMLElement {
     }
     this._config = { ...this._casaConfig, ...this._cardConfig };
     this._imageRatio = this._numCfg("aspect_ratio", 0) || null;
+    this._ultimaAssinatura = null;
     this._render();
     // salvou no editor: recarrega sozinho
     if (!this._casaEvento) {
@@ -114,7 +116,41 @@ class CoHouseCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     this._carregarCasa();
+    // O HA chama isto a cada mudança de QUALQUER entidade da casa (várias vezes por segundo). Redesenhar a planta inteira
+    // toda vez fazia o toque "travar". Agora só redesenha quando muda algo que a planta usa, ou o minuto do relógio.
+    const assinatura = this._assinatura();
+    if (assinatura === this._ultimaAssinatura) return;
+    this._ultimaAssinatura = assinatura;
     this._render();
+  }
+
+  // Entidades que a planta usa (camadas, botões, sensor de luzes acesas) e quando cada uma mudou pela última vez
+  _entidadesUsadas() {
+    if (this._usadasDe === this._config) return this._usadas;
+    const ids = new Set();
+    const add = (v) => [].concat(v || []).forEach((e) => { if (typeof e === "string" && e.includes(".")) ids.add(e); });
+    for (const l of this._layerDefinitions()) add([l.entity, l.controlEntity, l.colorEntity, l.power, l.fallback, l.restore, l.saved]);
+    for (const i of this._iconDefinitions()) add([i.entity, i.power, i.hold, i.holdFallback, i.fallback, i.restore, i.saved]);
+    add(this._config.lights_on_sensor);
+    for (const m of this._medidores()) add([m.sensor, m.texto_entidade]);
+    this._usadasDe = this._config;
+    this._usadas = [...ids];
+    this._preCarregar();
+    return this._usadas;
+  }
+
+  _assinatura() {
+    const st = this._hass?.states || {};
+    const partes = this._entidadesUsadas().map((e) => `${e}=${st[e]?.state ?? "-"}@${st[e]?.last_updated ?? ""}`);
+    return `${Math.floor(Date.now() / 60000)}|${partes.join(";")}`;
+  }
+
+  // Deixa as imagens das luzes já carregadas: acender fica instantâneo (sem baixar 2 MB na hora)
+  _preCarregar() {
+    if (typeof Image === "undefined") return; // fora do navegador (testes)
+    const urls = new Set();
+    for (const l of this._layerDefinitions()) [l.on, l.map, ...Object.values(l.images || {})].filter(Boolean).forEach((u) => urls.add(this._versioned(u)));
+    this._imgsPre = [...urls].map((u) => { const i = new Image(); i.decoding = "async"; i.src = u; return i; });
   }
 
   static getStubConfig() {
@@ -351,6 +387,21 @@ class CoHouseCard extends HTMLElement {
     return `Hoje é ${now.getDate()} de ${meses[now.getMonth()]}.`;
   }
 
+  // Marcas do texto da saudação: {emoji} ☀️ · {saudacao} Bom dia · {hora} 13:40 · {data} 2 de Dezembro · {semana} terça-feira
+  _marcasSaudacao(l) {
+    const h = new Date().getHours();
+    const g = h >= 5 && h < 12 ? "☀️ Bom dia!" : h >= 12 && h < 18 ? "🌤️ Boa tarde!" : "🌙 Boa noite!";
+    const agora = new Date();
+    const meses = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+    return String(l).replace(/\{emoji\}/gi, g.split(" ")[0]).replace(/\{saudacao\}/gi, g.replace(/^\S+\s+/, "").replace(/!$/, ""))
+      .replace(/\{hora\}/gi, agora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }))
+      .replace(/\{data\}/gi, `${agora.getDate()} de ${meses[agora.getMonth()]}`)
+      .replace(/\{semana\}/gi, agora.toLocaleDateString("pt-BR", { weekday: "long" }));
+  }
+
+  // Estilo de cada linha: com a hora = grande; com a data/dia da semana = pequena; as outras = título
+  _estiloLinha(l) { return /\{hora\}/i.test(l) ? "hora" : /\{data\}|\{semana\}/i.test(l) ? "data" : "titulo"; }
+
   _greeting() {
     const h = new Date().getHours();
     if (h >= 5 && h < 12) return "☀️ Bom dia!";
@@ -411,7 +462,7 @@ class CoHouseCard extends HTMLElement {
 
   // Ícones clicáveis (x, y em % da imagem).
   _iconDefinitions() {
-    return this._camel(Array.isArray(this._config.icons) ? this._config.icons : []).filter((c) => c && c.entity);
+    return this._camel(Array.isArray(this._config.icons) ? this._config.icons : []).filter((c) => c && c.entity && !c.oculto);
   }
 
   _rgbColor(entityId) {
@@ -589,19 +640,157 @@ class CoHouseCard extends HTMLElement {
           data-hold="${item.kind === "rgb" || item.hold ? "1" : "0"}"
           data-hold-entity="${this._escapeHtml(this._holdEntity(item))}"
         >
-          ${aparencia ? "" : `<ha-icon icon="${this._escapeHtml(item.icon || "mdi:lightbulb")}"></ha-icon>`}
+          ${!aparencia || (aparencia === "hover" && !forma) ? `<ha-icon icon="${this._escapeHtml(item.icon || "mdi:lightbulb")}"></ha-icon>` : ""}
           ${labelHtml}
         </button>
       `;
     }).join("");
   }
 
-  _renderGreeting() {
+  // Posição livre escolhida no editor (centro em % da planta); sem ela, o lugar de sempre
+  _posLivre(chave) {
+    const p = this._config[chave];
+    if (!p || !Number.isFinite(Number(p.x)) || !Number.isFinite(Number(p.y))) return "";
+    return `left:${Number(p.x)}%;top:${Number(p.y)}%;bottom:auto;transform:translate(-50%,-50%);`;
+  }
+
+  _escalaDe(chave) {
+    const e = Number(this._config[chave]?.escala);
+    return Number.isFinite(e) && e > 0 ? Math.min(4, Math.max(0.3, e)) : 1;
+  }
+
+  // Saudação / quadro de luzes maiores ou menores: fontes e medidas recalculadas (o texto continua nítido)
+  _cssEscala() {
+    const e1 = this._escalaDe("saudacao_pos"), e2 = this._escalaDe("luzes_pos");
+    const f = (v, e) => Math.round(v * e * 10) / 10;
+    let css = "";
+    if (e1 !== 1) {
+      const n = (k, d) => this._numCfg(k, d);
+      css += `
+        .greeting-card { width: ${f(n("greeting_width", 230), e1)}px; padding: ${f(n("greeting_padding_y", 8), e1)}px ${f(n("greeting_padding_x", 12), e1)}px; border-radius: ${f(n("greeting_radius", 11), e1)}px; }
+        .greeting-title { font-size: ${f(18, e1)}px; margin-bottom: ${f(3, e1)}px; }
+        .greeting-time { font-size: ${f(23, e1)}px; margin-bottom: ${f(3, e1)}px; }
+        .greeting-date { font-size: ${f(13, e1)}px; }
+        @media (max-width: 900px) and (orientation: landscape), (max-height: 500px) and (orientation: landscape) {
+          .greeting-card { width: ${f(n("greeting_width_mobile", 180), e1)}px; padding: ${f(n("greeting_padding_y_mobile", 6), e1)}px ${f(n("greeting_padding_x_mobile", 10), e1)}px; border-radius: ${f(n("greeting_radius_mobile", 9), e1)}px; }
+          .greeting-title { font-size: ${f(15, e1)}px; margin-bottom: ${f(2, e1)}px; }
+          .greeting-time { font-size: ${f(19, e1)}px; margin-bottom: ${f(2, e1)}px; }
+          .greeting-date { font-size: ${f(11, e1)}px; }
+        }`;
+    }
+    if (e2 !== 1) {
+      css += `
+        .chips { gap: ${f(12, e2)}px; }
+        .chip { min-height: ${f(42, e2)}px; padding: 0 ${f(18, e2)}px; font-size: ${f(15, e2)}px; gap: ${f(10, e2)}px; }
+        .chip ha-icon { --mdc-icon-size: ${f(23, e2)}px; }
+        @media (max-width: 900px) and (orientation: landscape), (max-height: 500px) and (orientation: landscape) {
+          .chips { gap: ${f(8, e2)}px; }
+          .chip { min-height: ${f(34, e2)}px; padding: 0 ${f(12, e2)}px; font-size: ${f(12, e2)}px; gap: ${f(7, e2)}px; }
+          .chip ha-icon { --mdc-icon-size: ${f(19, e2)}px; }
+        }
+        @media (max-width: 380px) and (orientation: landscape) { .chip { font-size: ${f(11, e2)}px; padding: 0 ${f(10, e2)}px; } }`;
+    }
+    if (this._config.saudacao_opcoes?.fundo === false) {
+      css += `
+        .greeting-card.sem-fundo { background: none; border-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none;
+          text-shadow: 0 1px 3px rgba(0,0,0,.95), 0 0 8px rgba(0,0,0,.6); }`;
+    }
+    return css;
+  }
+
+  // Título da saudação: automático (☀️ Bom dia!) ou o texto escolhido; {saudacao} vira Bom dia / Boa tarde / Boa noite
+  _tituloSaudacao() {
+    const auto = this._greeting(), texto = String(this._config.saudacao_opcoes?.texto || "").trim();
+    if (!texto) return auto;
+    return texto.replace(/\{saudacao\}/gi, auto.replace(/^\S+\s+/, "").replace(/!$/, ""));
+  }
+
+  // Medidores de consumo: ⚡ + potência, livres na planta (centro em %), só a partir do mínimo configurado
+  _medidores() {
+    return (Array.isArray(this._config.medidores) ? this._config.medidores : []).filter((m) => m && typeof m.sensor === "string" && m.sensor.includes("."));
+  }
+
+  _textoPotencia(sensor) {
+    const st = this._hass?.states?.[sensor];
+    const v = parseFloat(st?.state);
+    if (!Number.isFinite(v)) return null;
+    const un = st.attributes?.unit_of_measurement || "W";
+    const casas = un === "W" ? 0 : (Math.abs(v) < 10 ? 2 : 1);
+    return { v, txt: `${v.toLocaleString("pt-BR", { maximumFractionDigits: casas })} ${un}` };
+  }
+
+  // O que um indicador mostra agora: { icone, txt, estado } ou null (escondido).
+  // tipo "consumo" (padrão): potência acima do mínimo. tipo "estado": presença, movimento, porta… quando ligado/sempre/igual a.
+  _vistaIndicador(m) {
+    if (m.tipo !== "estado") {
+      const p = this._textoPotencia(m.sensor), minimo = Number(m.minimo);
+      if (!p || p.v < (Number.isFinite(minimo) ? minimo : 0)) return null;
+      return { icone: m.icone || "mdi:flash", emoji: m.emoji, txt: p.txt };
+    }
+    const st = this._hass?.states?.[m.sensor];
+    if (!st) return null;
+    const s = String(st.state).toLowerCase(), quando = m.quando || "ligado";
+    const ativo = quando === "sempre" || (quando === "igual" ? s === String(m.valor || "").trim().toLowerCase() : ["on", "home", "open", "detected", "occupied", "active", "true", "unlocked", "playing"].includes(s));
+    if (!ativo) return null;
+    const fmt = (x) => { if (!x) return ""; try { return this._hass.formatEntityState ? this._hass.formatEntityState(x) : x.state; } catch (e) { return x.state; } };
+    const txt = m.texto === "estado" ? fmt(st) : m.texto === "outra" ? fmt(this._hass.states[m.texto_entidade]) : m.texto === "fixo" ? String(m.texto_fixo || "") : "";
+    return { icone: m.icone || "mdi:motion-sensor", emoji: m.emoji, txt, estado: true };
+  }
+
+  _renderMedidores() {
+    return this._medidores().map((m) => {
+      const v = this._vistaIndicador(m);
+      if (!v) return "";
+      const x = Number.isFinite(Number(m.x)) ? Number(m.x) : 90, y = Number.isFinite(Number(m.y)) ? Number(m.y) : 10;
+      const e = Number(m.escala), escala = Number.isFinite(e) && e > 0 ? Math.min(4, Math.max(0.3, e)) : 1;
+      const ang = Number(m.angulo) || 0;
+      const nome = [m.nome, v.txt].filter(Boolean).join(": ") || m.sensor;
+      return `<button class="medidor${m.fundo ? " com-fundo" : ""}${v.estado ? " estado" : ""}${m.pulsar ? " pulsa" : ""}" data-sensor="${this._escapeHtml(m.sensor)}" title="${this._escapeHtml(nome)}" aria-label="${this._escapeHtml(nome)}"
+        style="left:${x}%;top:${y}%;transform:translate(-50%,-50%)${ang ? ` rotate(${ang}deg)` : ""};--e:${escala};">${v.emoji ? `<span class="emo" aria-hidden="true">${this._escapeHtml(String(v.emoji).slice(0, 16))}</span>` : `<ha-icon icon="${this._escapeHtml(v.icone)}"></ha-icon>`}${v.txt ? `<span>${this._escapeHtml(v.txt)}</span>` : ""}</button>`;
+    }).join("");
+  }
+
+  _cssMedidores() {
+    if (!this._medidores().length) return "";
     return `
-      <div class="greeting-card">
-        <div class="greeting-title">${this._escapeHtml(this._greeting())}</div>
-        <div class="greeting-time">${this._escapeHtml(this._timeText())}</div>
-        <div class="greeting-date">${this._escapeHtml(this._dateText())}</div>
+        /* Medidores de consumo (0.8.0) */
+        .medidor { position: absolute; z-index: 36; display: inline-flex; align-items: center; gap: calc(3px * var(--e, 1)); padding: calc(2px * var(--e, 1)) calc(4px * var(--e, 1));
+          border: 0; background: none; color: #fff; font-weight: 800; font-size: calc(15px * var(--e, 1)); line-height: 1; font-family: inherit; white-space: nowrap; cursor: pointer;
+          text-shadow: 0 1px 2px rgba(0,0,0,.95), 0 0 6px rgba(0,0,0,.75); transform-origin: center; -webkit-tap-highlight-color: transparent; }
+        .medidor ha-icon { --mdc-icon-size: calc(18px * var(--e, 1)); color: #ffb300; filter: drop-shadow(0 1px 2px rgba(0,0,0,.9)); }
+        .medidor.com-fundo { padding: calc(5px * var(--e, 1)) calc(10px * var(--e, 1)); border-radius: 999px; background: rgba(255,152,0,.92); color: #1b1206; text-shadow: none; }
+        .medidor.com-fundo ha-icon { color: #1b1206; filter: none; }
+        .medidor.estado ha-icon { color: #4fc3f7; }
+        .medidor.com-fundo.estado { background: rgba(3,169,244,.9); color: #fff; }
+        .medidor.com-fundo.estado ha-icon { color: #fff; }
+        .medidor .emo { font-size: calc(19px * var(--e, 1)); line-height: 1; text-shadow: none; filter: drop-shadow(0 1px 2px rgba(0,0,0,.85)); }
+        .medidor.pulsa ha-icon, .medidor.pulsa .emo { animation: co-pulsa 1.6s ease-in-out infinite; }
+        @keyframes co-pulsa { 50% { opacity: .35; } }
+        @media (prefers-reduced-motion: reduce) { .medidor.pulsa ha-icon, .medidor.pulsa .emo { animation: none; } }
+        @media (max-width: 900px) and (orientation: landscape), (max-height: 500px) and (orientation: landscape) {
+          .medidor { font-size: calc(12px * var(--e, 1)); } .medidor ha-icon { --mdc-icon-size: calc(15px * var(--e, 1)); }
+        }`;
+  }
+
+  _renderGreeting() {
+    if (this._config.mostrar_saudacao === false) return "";
+    const o = this._config.saudacao_opcoes || {};
+    if (typeof o.modelo === "string") { // texto livre: cada linha escrita é uma linha na planta
+      const linhas = o.modelo.split(/\r?\n/).filter((l) => l.trim());
+      if (!linhas.length) return "";
+      const cls = { hora: "greeting-time", data: "greeting-date", titulo: "greeting-title" };
+      return `
+      <div class="greeting-card${o.fundo === false ? " sem-fundo" : ""}"${this._posLivre("saudacao_pos") ? ` style="${this._posLivre("saudacao_pos")}"` : ""}>
+        ${linhas.map((l) => `<div class="${cls[this._estiloLinha(l)]}">${this._escapeHtml(this._marcasSaudacao(l))}</div>`).join("")}
+      </div>
+    `;
+    }
+    if (o.titulo === false && o.hora === false && o.data === false) return "";
+    return `
+      <div class="greeting-card${o.fundo === false ? " sem-fundo" : ""}"${this._posLivre("saudacao_pos") ? ` style="${this._posLivre("saudacao_pos")}"` : ""}>
+        ${o.titulo === false ? "" : `<div class="greeting-title">${this._escapeHtml(this._tituloSaudacao())}</div>`}
+        ${o.hora === false ? "" : `<div class="greeting-time">${this._escapeHtml(this._timeText())}</div>`}
+        ${o.data === false ? "" : `<div class="greeting-date">${this._escapeHtml(this._dateText())}</div>`}
       </div>
     `;
   }
@@ -612,8 +801,10 @@ class CoHouseCard extends HTMLElement {
   }
 
   _renderLightChips() {
+    if (this._config.mostrar_luzes === false) return "";
     const sensor = this._config.lights_on_sensor;
-    const count = sensor ? parseInt(this._state(sensor), 10) : this._layerEntities().filter((e) => this._isOn(e)).length;
+    const temSensor = sensor && this._hass?.states?.[sensor]; // sensor apagado/renomeado no HA: não deixa o quadro sumir
+    const count = temSensor ? parseInt(this._state(sensor), 10) : this._layerEntities().filter((e) => this._isOn(e)).length;
     const safeCount = Number.isFinite(count) ? count : 0;
     const allOff = safeCount === 0;
 
@@ -622,17 +813,19 @@ class CoHouseCard extends HTMLElement {
     }
 
     const label = safeCount === 1 ? "Luz Acesa" : "Luzes Acesas";
+    const o = this._config.luzes_opcoes || {};
+    if (o.contador === false && o.botao === false) return "";
 
     return `
-      <div class="chips">
-        <button class="chip chip-neutral" data-action="none">
+      <div class="chips"${this._posLivre("luzes_pos") ? ` style="${this._posLivre("luzes_pos")}"` : ""}>
+        ${o.contador === false ? "" : `<button class="chip chip-neutral" data-action="none">
           <ha-icon icon="mdi:lightbulb"></ha-icon>
           <span>${safeCount} ${label}</span>
-        </button>
-        <button class="chip chip-danger" data-action="turn-off-all">
+        </button>`}
+        ${o.botao === false ? "" : `<button class="chip chip-danger" data-action="turn-off-all">
           <ha-icon icon="mdi:power"></ha-icon>
-          <span>Desligar Todas as Luzes</span>
-        </button>
+          <span>${this._escapeHtml(String(o.texto_botao || "").trim() || "Desligar Todas as Luzes")}</span>
+        </button>`}
       </div>
     `;
   }
@@ -863,9 +1056,11 @@ class CoHouseCard extends HTMLElement {
 
         /* Áreas de toque livres (círculo/retângulo) e aparências invisível / ao passar o mouse */
         .light-button.area { border-radius: 50%; }
-        .light-button.ap-invisivel ha-icon, .light-button.ap-hover ha-icon, .ap-label { display: none; }
-        .light-button.ap-invisivel, .light-button.ap-hover { transition: background-color .15s, box-shadow .15s; }
-        .light-button.ap-hover:hover { background: rgba(255,255,255,0.12); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.35); }
+        .light-button.ap-invisivel ha-icon, .ap-label { display: none; }
+        .light-button.ap-hover:not(.area) ha-icon { opacity: 0; transition: opacity .15s; }
+        .light-button.ap-hover:not(.area):hover ha-icon, .light-button.ap-hover:not(.area):focus-visible ha-icon { opacity: 1; }
+        .light-button.ap-invisivel, .light-button.area.ap-hover { transition: background-color .15s, box-shadow .15s; }
+        .light-button.area.ap-hover:hover { background: rgba(255,255,255,0.12); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.35); }
         .light-button.ap-invisivel:active, .light-button.ap-hover:active { background: rgba(255,255,255,0.18); }
 
         .icon-label {
@@ -1127,7 +1322,7 @@ class CoHouseCard extends HTMLElement {
             font-size: 11px;
             padding: 0 10px;
           }
-        }
+        }${this._cssMedidores()}${this._cssEscala()}
       </style>
 
       ${!this._config.image ? this._renderSetupHint() : (isMobile && isPortrait && !forceShow) ? this._renderPortraitWarning() : `
@@ -1139,7 +1334,7 @@ class CoHouseCard extends HTMLElement {
                 ${this._renderLayers()}
                 ${this._renderGreeting()}
                 ${this._renderIcons()}
-                ${this._renderLightChips()}
+                ${this._renderLightChips()}${this._renderMedidores()}
               </div>
             </div>
           </div>
@@ -1197,6 +1392,12 @@ class CoHouseCard extends HTMLElement {
         details();
       });
     });
+
+    this.shadowRoot.querySelectorAll(".medidor").forEach((btn) => btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._moreInfo(btn.getAttribute("data-sensor"));
+    }));
 
     this.shadowRoot.querySelectorAll("[data-action='turn-off-all']").forEach((btn) => {
       btn.addEventListener("click", (ev) => {

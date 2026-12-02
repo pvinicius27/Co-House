@@ -1,7 +1,7 @@
 {
   "domain": "co_house",
   "name": "Co-House",
-  "version": "0.6.2",
+  "version": "0.8.3",
   "config_flow": true,
   "documentation": "https://github.com/pvinicius27/Co-House",
   "issue_tracker": "https://github.com/pvinicius27/Co-House/issues",

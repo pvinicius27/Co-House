@@ -48,6 +48,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         websocket_api.async_register_command(hass, ws_assinar)
         websocket_api.async_register_command(hass, ws_imagens)
         websocket_api.async_register_command(hass, ws_imagem_apagar)
+        websocket_api.async_register_command(hass, ws_historico)
+        websocket_api.async_register_command(hass, ws_restaurar)
         hass.http.register_view(VistaImagem())
         hass.data[f"{DOMAIN}_registrado"] = True
 
@@ -56,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         from homeassistant.components import panel_custom
         await panel_custom.async_register_panel(
             hass, frontend_url_path=PAINEL_URL, webcomponent_name="co-house-panel",
-            module_url=f"{URL_STATIC}/co-house-panel.js?v={VERSAO}", sidebar_title="Casa", sidebar_icon=PAINEL_ICONE,
+            module_url=f"{URL_STATIC}/co-house-panel.js?v={VERSAO}", sidebar_title=entry.data.get(CONF_NOME) or "Casa", sidebar_icon=PAINEL_ICONE,
             require_admin=False, embed_iframe=False)
     except Exception:  # noqa: BLE001 - a barra lateral é acessório
         _LOG.exception("Co-House: não deu para pôr o item na barra lateral")
@@ -115,6 +117,35 @@ async def ws_salvar(hass: HomeAssistant, conn: websocket_api.ActiveConnection, m
         conn.send_error(msg["id"], "falha", str(e))
         return
     # avisa os cards abertos para recarregar a planta
+    hass.bus.async_fire(f"{DOMAIN}_atualizada", {"casa": msg["casa"]})
+    conn.send_result(msg["id"], {"ok": True, "config": salvo})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "co_house/historico", vol.Required("casa"): str})
+@websocket_api.async_response
+async def ws_historico(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    base = _ativa(hass, conn, msg)
+    if base is None:
+        return
+    try:
+        conn.send_result(msg["id"], {"versoes": await hass.async_add_executor_job(Casa(base, msg["casa"]).historico)})
+    except Falha as e:
+        conn.send_error(msg["id"], "falha", str(e))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "co_house/restaurar", vol.Required("casa"): str, vol.Required("arquivo"): str})
+@websocket_api.async_response
+async def ws_restaurar(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    base = _ativa(hass, conn, msg)
+    if base is None:
+        return
+    try:
+        salvo = await hass.async_add_executor_job(Casa(base, msg["casa"]).restaurar, msg["arquivo"])
+    except Falha as e:
+        conn.send_error(msg["id"], "falha", str(e))
+        return
     hass.bus.async_fire(f"{DOMAIN}_atualizada", {"casa": msg["casa"]})
     conn.send_result(msg["id"], {"ok": True, "config": salvo})
 

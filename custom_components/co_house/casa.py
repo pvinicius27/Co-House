@@ -25,7 +25,10 @@ CHAVES = {
     "sh3d",  # o que veio do Sweet Home 3D: câmera escolhida, luzes, cômodos, paredes, portas (só posições, sem o arquivo)
     "imagens",  # etapa 2: qual imagem é a planta apagada e qual imagem acende cada luz
     "ligacoes",  # etapa 3: entidade de cada luz (e seletor de cor / energia) e área do HA de cada cômodo
-    "botoes", "aplicado_em",  # etapa 4: posição/escondido de cada botão (por entidade) e quando a planta foi montada
+    "botoes", "aplicado_em",  # posição/jeito de cada botão (por entidade) e quando a planta foi montada
+    "mostrar_saudacao", "mostrar_luzes", "saudacao_pos", "luzes_pos",  # saudação e quadro de luzes (mostrar, onde e tamanho)
+    "medidores",  # medidores de consumo: sensor, nome, mínimo, posição, tamanho, ângulo, com/sem fundo
+    "saudacao_opcoes", "luzes_opcoes",  # o que a saudação e o quadro de luzes mostram (texto próprio, linhas, fundo)
 }
 
 
@@ -77,6 +80,37 @@ class Casa:
         tmp.write_text(texto, encoding="utf-8")
         tmp.replace(self.arq)
         return limpa
+
+
+    def historico(self) -> list[dict[str, Any]]:
+        """Versões guardadas (mais nova primeiro), com o que dá para reconhecer cada uma."""
+        hist = self.pasta / "historico"
+        if not hist.is_dir():
+            return []
+        out = []
+        for p in sorted(hist.glob("config-*.json"), reverse=True):
+            info: dict[str, Any] = {"arquivo": p.name, "tamanho": p.stat().st_size}
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                info["botoes"] = len([i for i in d.get("icons") or [] if isinstance(i, dict) and not i.get("oculto")])
+                info["medidores"] = len(d.get("medidores") or [])
+            except (OSError, ValueError, AttributeError):
+                info["ruim"] = True
+            out.append(info)
+        return out
+
+    def restaurar(self, arquivo: str) -> dict[str, Any]:
+        """Volta para uma versão guardada (a atual também fica guardada, como em qualquer salvar)."""
+        if not re.fullmatch(r"config-\d{8}-\d{6}\.json", str(arquivo)):
+            raise Falha("Versão inválida.")
+        p = self.pasta / "historico" / arquivo
+        try:
+            dados = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError as e:
+            raise Falha("Essa versão não existe mais.") from e
+        except (OSError, ValueError) as e:
+            raise Falha(f"Não deu para ler essa versão: {e}") from e
+        return self.salvar(dados)
 
 
 def casas(base: Path) -> list[str]:

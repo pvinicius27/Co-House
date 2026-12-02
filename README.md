@@ -10,15 +10,22 @@ Tudo roda no seu Home Assistant: nada vai para a internet.
 - **Item "Casa" na barra lateral**, com a planta em tela cheia (computador, tablet e celular deitado).
 - **Luz acesa por imagem**: uma imagem por luz; luz com cores (ex.: Amarela/Neutra/Branca) troca a imagem conforme um seletor.
 - **Led RGB** pintado na cor, no brilho e nos efeitos da lâmpada, com relé de energia opcional.
-- **Pontos de toque livres**: ícone, invisível ou só ao passar o mouse; ponto, círculo ou retângulo, do tamanho que quiser.
-  Tocar liga/desliga; segurar abre a cor.
+- **Pontos de toque livres**: ícone, círculo ou retângulo, do tamanho que quiser; sempre visível, só ao passar o mouse ou
+  invisível. Tocar liga/desliga; segurar abre a cor. Lâmpada inteligente atrás de um interruptor: o toque cuida dos dois.
+- **Indicadores** livres na planta: consumo de um aparelho (⚡ 1.250 W, some abaixo do mínimo) ou um sensor (presença,
+  movimento, porta…) que aparece quando liga, com a mensagem que você quiser; ícone do Home Assistant ou emoji colorido,
+  do tamanho e no ângulo que quiser.
+- **Saudação** (texto livre em linhas, com hora, data e dia da semana) e **luzes acesas / Desligar todas**, cada um onde
+  e do tamanho que você quiser.
 - **Assistente pela tela** (engrenagem, só administrador), sem escrever código:
   1. **Sweet Home 3D** (opcional): o projeto `.sh3d` é lido no navegador; só as posições das luzes, dos cômodos e das
      paredes e a câmera dos renders vão para o Home Assistant. As paredes aparecem por cima da imagem para conferir a câmera.
-  2. **Imagens**: envie a planta apagada e as acesas; pelo nome do arquivo ele sugere o que é cada uma.
-  3. **Cômodos e entidades**: ligue cada luz à entidade do Home Assistant (busca por nome, código ou área) e cada cômodo a
-     uma área.
-  4. **Botões e salvar**: os botões já aparecem na posição das lâmpadas do Sweet Home; arraste, mude o formato e salve.
+  2. **Imagens**: envie a planta apagada e as acesas; pelo nome do arquivo ele sugere a luz de cada uma, e a lista mostra
+     as imagens agrupadas por luz.
+  3. **Planta**, uma tela só: os botões já vêm criados (no lugar da lâmpada no Sweet Home ou, sem ele, na parte que
+     clareia na imagem). Clique num botão para escolher as imagens que ele acende, a entidade (busca por nome, código ou
+     área), cor por seletor, formato e ícone. Arraste para mover; Delete apaga; Ctrl+Z desfaz.
+  Cada Salvar guarda a configuração anterior: dá para voltar a qualquer uma das 20 últimas pela tela.
 - **Card** `custom:co-house-card` para pôr a planta em qualquer painel (`casa: <nome da casa>`).
 
 ## Instalação
