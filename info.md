@@ -1,0 +1,1 @@
+Planta da casa no Home Assistant com as luzes acendendo na imagem renderizada, Led RGB na cor real, ar-condicionado e pontos de toque livres, montada por um assistente na tela (Sweet Home 3D opcional).

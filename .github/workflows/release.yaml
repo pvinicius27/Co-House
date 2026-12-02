@@ -1,0 +1,39 @@
+# Cria sozinho a Release de cada versão (o HACS mostra o número e avisa da atualização no Home Assistant).
+# Roda a cada envio para a main ou de tag vX.Y.Z: toda tag que ainda não tem Release ganha uma, com o texto da
+# seção daquela versão no CHANGELOG.md. A versão mais alta fica marcada como a mais recente.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Criar as Releases que faltam
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --tags --force
+          mais_nova=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          for t in $(git tag -l 'v*' --sort=v:refname); do
+            if gh release view "$t" >/dev/null 2>&1; then continue; fi
+            v="${t#v}"
+            awk -v v="$v" '/^## /{p=($2==v); next} p' CHANGELOG.md > notas.md
+            [ -s notas.md ] || echo "Co-House $v" > notas.md
+            if [ "$t" = "$mais_nova" ]; then ultima="--latest"; else ultima="--latest=false"; fi
+            gh release create "$t" --title "$v" --notes-file notas.md --verify-tag $ultima
+            echo "Release criada: $t"
+          done

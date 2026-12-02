@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Co-House",
+        "description": "Dê um nome para a casa. A configuração dela fica em /config/co_dados/co_house/.",
+        "data": {
+          "nome": "Nome da casa"
+        }
+      }
+    },
+    "error": {
+      "nome": "Informe um nome."
+    },
+    "abort": {
+      "already_configured": "O Co-House já está instalado."
+    }
+  }
+}

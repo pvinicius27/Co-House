@@ -1,0 +1,5 @@
+# Configuração da casa (entidades e caminhos reais): só local, nunca no GitHub
+casa/
+__pycache__/
+*.pyc
+testes/saida/

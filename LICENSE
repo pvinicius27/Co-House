@@ -1,0 +1,99 @@
+LICENCA DE USO DE SOFTWARE PROPRIETARIO
+Co-House
+
+Copyright (c) 2026 pvinicius27. Todos os direitos reservados.
+
+
+1. DEFINICOES
+
+1.1. "Software" e a integracao Co-House para Home Assistant, incluindo o
+     componente de backend, o card e o painel da barra lateral, a
+     documentacao e quaisquer atualizacoes fornecidas pelo Autor.
+
+1.2. "Autor" e o titular do copyright indicado acima (usuario de GitHub
+     pvinicius27).
+
+1.3. "Licenciado" e a pessoa fisica ou juridica que obteve o Software
+     diretamente do Autor mediante licenca concedida por escrito.
+
+1.4. "Instalacao" e uma unica instancia de Home Assistant, identificada pela
+     residencia, estabelecimento ou organizacao que a opera.
+
+
+2. CONCESSAO
+
+Observado o cumprimento desta licenca, o Autor concede ao Licenciado direito
+nao exclusivo, intransferivel e revogavel de:
+
+2.1. instalar e executar o Software em 1 (uma) Instalacao;
+
+2.2. modificar o Software para adequa-lo as necessidades da propria Instalacao,
+     permanecendo a modificacao sujeita a esta licenca;
+
+2.3. manter copias de seguranca, para uso exclusivo de restauracao.
+
+
+3. VEDACOES
+
+E vedado ao Licenciado, a qualquer titulo, oneroso ou gratuito:
+
+3.1. redistribuir, publicar, ceder, emprestar, alugar, sublicenciar ou revender
+     o Software, no todo ou em parte, modificado ou nao;
+
+3.2. disponibilizar o codigo-fonte de forma que o torne acessivel a quem nao
+     seja o Licenciado, ressalvada a hospedagem do repositorio pelo proprio
+     Autor;
+
+3.3. remover, alterar ou ocultar avisos de autoria, de copyright ou desta
+     licenca.
+
+
+4. PROPRIEDADE INTELECTUAL
+
+O Software e licenciado, nunca vendido. Todos os direitos de propriedade
+intelectual sobre o Software permanecem com o Autor.
+
+
+5. DADOS DO LICENCIADO
+
+O Software e executado inteiramente na Instalacao do Licenciado. As imagens da
+planta, o projeto do Sweet Home 3D (lido no navegador; so posicoes sao
+guardadas), a configuracao da casa e demais dados processados permanecem no Home
+Assistant do Licenciado, unico controlador desses dados. O Autor nao os recebe,
+nao os armazena e nao tem acesso a eles.
+
+
+6. AUSENCIA DE GARANTIA
+
+O SOFTWARE E FORNECIDO "NO ESTADO EM QUE SE ENCONTRA", SEM GARANTIA DE QUALQUER
+NATUREZA, EXPRESSA OU IMPLICITA. O Software apenas exibe e aciona entidades do
+Home Assistant escolhidas pelo Licenciado; a responsabilidade pelas entidades
+ligadas e pelos aparelhos que elas controlam e do Licenciado.
+
+
+7. LIMITACAO DE RESPONSABILIDADE
+
+Na maxima extensao permitida pela legislacao aplicavel, o Autor nao responde
+por danos diretos, indiretos, incidentais, especiais ou consequentes
+decorrentes do uso ou da impossibilidade de uso do Software.
+
+
+8. VIGENCIA E RESCISAO
+
+8.1. Esta licenca vigora a partir da entrega do Software e por prazo
+     indeterminado.
+
+8.2. O descumprimento de qualquer clausula acarreta rescisao automatica.
+
+8.3. Rescindida a licenca, o Licenciado deve cessar o uso e apagar as copias do
+     Software. Os dados do Licenciado, por serem dele, permanecem em sua posse.
+
+
+9. FORO
+
+Fica eleito o foro da comarca de domicilio do Autor para dirimir controversias
+decorrentes desta licenca.
+
+
+Para obter licenca, licenciar Instalacoes adicionais ou negociar condicoes
+diversas, contate o Autor.

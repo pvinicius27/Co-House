@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Co-House",
+        "description": "Name your home. Its settings are stored in /config/co_dados/co_house/.",
+        "data": {
+          "nome": "Home name"
+        }
+      }
+    },
+    "error": {
+      "nome": "Enter a name."
+    },
+    "abort": {
+      "already_configured": "Co-House is already installed."
+    }
+  }
+}
