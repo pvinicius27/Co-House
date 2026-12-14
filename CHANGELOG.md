@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+- Botão que nasceu de uma imagem RGB agora aceita um interruptor (tecla) no "Liga e desliga": a tecla liga e desliga, e a
+  imagem RGB vai sozinha para o Controle RGB do botão (abre ao segurar), onde se escolhe a lâmpada que dá a cor. A cor só
+  aparece na planta com a tecla ligada. Luz que só liga e desliga (sem brilho nem cor) também conta como tecla.
+
 ## 1.0.1
 - Led RGB pela foto da casa acesa: na aba Imagens, uma imagem marcada RGB pode ser "A casa com a luz acesa" (o card tira
   a planta apagada e pinta só o que a luz acrescentou, inclusive o que vaza para outro cômodo; o chiado fraco do render

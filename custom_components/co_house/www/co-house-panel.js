@@ -3309,7 +3309,8 @@ class CoHousePanel extends HTMLElement {
     const g = this._lig.luzes[n];
     if (!g?.botao) return;
     const tecla = this._lig.luzes[g.botao]?.entity || "";
-    if (/^(switch|input_boolean)\./.test(tecla)) { g.power = tecla; g.opcoes = { ...(g.opcoes || {}), energia: true }; }
+    const capT = tecla ? this._capEnt(tecla) : null; // tecla = interruptor, ou "light" só liga/desliga (sem brilho nem cor)
+    if (/^(switch|input_boolean)\./.test(tecla) || (/^light\./.test(tecla) && !capT.brilho && !capT.cor)) { g.power = tecla; g.opcoes = { ...(g.opcoes || {}), energia: true }; }
     else { delete g.power; g.opcoes = { ...(g.opcoes || {}), energia: false }; }
     const membros = this._capEnt(g.entity).membros.filter((e) => this._hass?.states?.[e]);
     if (membros.length) g.fallback = membros; else delete g.fallback;
@@ -3470,6 +3471,18 @@ class CoHousePanel extends HTMLElement {
       const l = el.dataset.l, c = el.dataset.c, v = el.value.trim();
       const rgbL = this._luzesDaPlanta().find((x) => x.nome === l)?.tipo === "rgb";
       const erroL = c === "entity" && v ? this._entCompativel(v, rgbL ? ["light"] : CO_LIGA, rgbL) : "";
+      // 14/12/2026: botão que nasceu de uma imagem RGB e recebe uma TECLA (entidade sem cor): a tecla liga e desliga, e
+      // a imagem RGB vai para o Controle RGB do botão (o que abre ao segurar), como ao pôr uma imagem RGB num botão de tecla
+      if (erroL && rgbL && !this._lig.luzes[l]?.botao && CO_LIGA.includes(v.split(".")[0]) && this._hass.states[v] && !this._capEnt(v).cor) {
+        this._trocarEntidade(l, v);
+        const b = { luz: l, chave: v };
+        for (const [k, e] of Object.entries(this._esc)) if (e.tipo === "mapa" && (e.luz || "").trim() === l) this._porNoBotao(b, k);
+        this._render();
+        const nb = this._gerado?.lista.find((x) => x.luz === l);
+        if (nb && nb.chave !== this._sel) { this._sel = nb.chave; this._render(); }
+        this._avisar(`${coNome(this._hass.states[v], v)} liga e desliga. A imagem RGB foi para o Controle RGB: escolha a lâmpada que dá a cor (abre ao segurar o botão).`);
+        return true;
+      }
       if (erroL) { this._avisar(erroL); this._render(); return false; }
       if (c === "entity") { this._trocarEntidade(l, v); this._completarRgb(l); }
       else { this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}), [c]: v }; delete this._lig.luzes[l].origem; }
