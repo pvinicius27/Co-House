@@ -7,11 +7,13 @@ real da lâmpada, ar-condicionado mostra modo e temperatura, e os pontos de toqu
 Tudo roda no seu Home Assistant: nada vai para a internet.
 
 ## O que ele faz
-- **Item "Casa" na barra lateral**, com a planta em tela cheia (computador, tablet e celular deitado).
+- **Item "Casa" na barra lateral**, com a planta em tela cheia (computador, tablet e celular deitado; deitado, ela vai
+  até a borda da tela). Com o celular em pé, a planta ocupa a altura toda e desliza para os lados, ou mostra o aviso
+  "Vire o celular" (editor › olhinho › No celular).
 - **Luz acesa por imagem**: uma imagem por luz; luz com cores (ex.: Amarela/Neutra/Branca) troca a imagem conforme um seletor.
-- **Led RGB** pintado na cor, no brilho e nos efeitos da lâmpada, com relé de energia opcional.
+- **Led RGB** pintado na cor e no brilho que a lâmpada, o Led ou o grupo informam ao HA, com relé de energia opcional.
 - **Pontos de toque livres**: ícone, círculo ou retângulo, do tamanho que quiser; sempre visível, só ao passar o mouse ou
-  invisível. Tocar liga/desliga; segurar abre a cor. Lâmpada inteligente atrás de um interruptor: o toque cuida dos dois.
+  invisível. Tocar liga/desliga; segurar abre os detalhes do próprio Home Assistant (cor, brilho, efeitos; no ar-condicionado, modo e temperatura). Lâmpada inteligente atrás de um interruptor: o toque cuida dos dois; com o interruptor desligado, segurar mostra um aviso no centro da tela com "Ligar para ajustar" (só liga se você tocar).
 - **Indicadores** livres na planta: consumo de um aparelho (⚡ 1.250 W, some abaixo do mínimo) ou um sensor (presença,
   movimento, porta…) que aparece quando liga, com a mensagem que você quiser; ícone do Home Assistant ou emoji colorido,
   do tamanho e no ângulo que quiser.
@@ -29,8 +31,12 @@ Tudo roda no seu Home Assistant: nada vai para a internet.
 - **Card** `custom:co-house-card` para pôr a planta em qualquer painel (`casa: <nome da casa>`).
 
 ## Instalação
-1. No HACS: ⋮ › Repositórios personalizados › `https://github.com/pvinicius27/Co-House` (tipo **Integração**) › Adicionar ›
-   procure **Co-House** › Baixar.
+1. Adicione o repositório pelo **Marketplace** (Configurações › Marketplace, no Home Assistant 2026.11 ou mais novo):
+   [abrir no Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=pvinicius27&repository=Co-House&category=integration)
+   › procure **Co-House** › Baixar. É preciso ter o GitHub conectado ao Marketplace.
+   Antes da 2026.11 o mesmo é feito pelo **HACS** (a integração de terceiros que deu origem ao Marketplace):
+   [abrir no HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=pvinicius27&repository=Co-House&category=integration)
+   ou ⋮ › Repositórios personalizados › `https://github.com/pvinicius27/Co-House` (tipo **Integração**).
 2. Reinicie o Home Assistant.
 3. Configurações › Dispositivos e serviços › Adicionar integração › **Co-House** › dê um nome para a casa.
 4. Abra **Casa** na barra lateral: na primeira vez abre o assistente.
@@ -45,7 +51,7 @@ Requer Home Assistant 2025.1 ou mais novo.
   - `Render_Planta Escura.png` → planta apagada (palavras: *planta*, *apagada*, *escura*);
   - `Render_Luz Cozinha.png` → luz "Luz Cozinha";
   - `Render_Luz Sala - Amarela.png`, `- Neutra`, `- Branca` → a mesma luz em cores;
-  - `Render_Led Quarto - Mapa.png` → mapa de Led RGB (a imagem do Led aceso em branco; o card pinta na cor).
+  - `Render_Led Quarto - Mapa.png` → mapa de luz RGB (a luz RGB acesa em branco: Led, lâmpada ou luminária; o card pinta na cor).
 - Para o Led RGB, renderize o Led **branco**; para luz com cores, uma imagem por cor e um `input_select` com os mesmos nomes.
 
 ## Card em outro painel
@@ -54,6 +60,13 @@ type: custom:co-house-card
 casa: casa        # o nome da casa em minúsculas, sem acento (o mesmo da pasta)
 ```
 O card é carregado pela própria integração (não precisa adicionar recurso).
+
+## Remover
+1. Configurações › Dispositivos e serviços › **Co-House** › ⋮ › Excluir. O item da barra lateral some na hora.
+2. Tire o `custom:co-house-card` dos painéis em que você o pôs e reinicie o Home Assistant (o card deixa de ser carregado).
+3. Para apagar os arquivos baixados: Marketplace (ou HACS) › Co-House › ⋮ › Remover.
+4. **Os dados da casa ficam** (configuração, histórico e imagens em `/config/co_dados/co_house/`): apague essa pasta à
+   mão se não for usar mais. Nada fica fora do seu Home Assistant.
 
 ## Onde ficam os dados
 `/config/co_dados/co_house/<casa>/`: `config.json` (a configuração, com as 20 versões anteriores em `historico/`) e

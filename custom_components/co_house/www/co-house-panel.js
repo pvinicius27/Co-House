@@ -6,6 +6,43 @@
   Home Assistant vão só as posições (luzes, cômodos, paredes, portas e a câmera escolhida), poucos KB.
 */
 
+// Co Design System (12/12/2026): as cores do Co-House num lugar só. IDÊNTICO no card e no editor (testar_cores.js confere).
+// Cores das funções (luz, clima, robô) e superfícies de vidro sobre o render: fixas, porque o render é sempre escuro.
+// Semânticas do editor (ok, aviso, erro): seguem o tema do HA (success/warning/error-color) e, para texto, misturam com a
+// cor do texto do tema, para ler bem no claro e no escuro.
+const CO_TOKENS = "--co-luz: #ffb300; --co-luz-claro: #ffd54f; --co-clima: #039be5; --co-robo: #66bb6a; --co-robo-claro: #81c784; --co-calib: #7c4dff; --co-acao: #039be5; --co-info: #4fc3f7; --co-ok-forte: #43a047; --co-ok-fundo: #2e7d32; --co-aviso: #ffb74d; --co-erro-claro: #ef9a9a; --co-critico: #c62828; --co-vidro: rgba(22,24,27,.82); --co-texto-2: #b0bec5; --co-texto-3: #a0b1b9;";
+const CO_TOKENS_TEMA = "--co-ok: var(--success-color, #43a047); --co-alerta: var(--warning-color, #ffa600); --co-erro: var(--error-color, #db4437); --co-ok-texto: color-mix(in srgb, var(--co-ok) 72%, var(--primary-text-color, #212121)); --co-aviso-texto: color-mix(in srgb, var(--co-alerta) 55%, var(--primary-text-color, #212121)); --co-erro-texto: color-mix(in srgb, var(--co-erro) 80%, var(--primary-text-color, #212121));";
+// Tipografia do Co-House (12/12/2026, docs/TIPOGRAFIA.md): a fonte do tema do HA e algarismos de largura fixa nos números
+// que mudam sozinhos. IDÊNTICO no card e no editor (testar_tipografia.js confere).
+const CO_TIPO = "--co-fonte: var(--ha-font-family-body, Roboto, 'Segoe UI', system-ui, sans-serif); --co-f-rotulo: 12px; --co-f-aux: 12.5px; --co-f-controle: 13px; --co-f-corpo: 14px; --co-f-titulo: 16px;";
+
+// Medida para mostrar (pt-BR): W vira kW a partir de 1000 W; casas conforme o tamanho (W sem casas; kW, kWh, V, A: 2 casas
+// abaixo de 10, 1 casa acima). Só a apresentação: o valor usado nas regras continua o original. IDÊNTICO no card e no editor.
+function coFmtMedida(v, un) {
+  let u = un || "W", x = v;
+  if (u === "W" && Math.abs(x) >= 1000) { x /= 1000; u = "kW"; }
+  const casas = u === "W" ? 0 : (Math.abs(x) < 10 ? 2 : 1);
+  return `${x.toLocaleString("pt-BR", { maximumFractionDigits: casas })} ${u}`;
+}
+
+// tamanho de arquivo em pt-BR: "2,6 MB"; abaixo de 0,1 MB, em KB (não mostra "0,0 MB")
+function coFmtMB(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1e5) return `${Math.max(1, Math.round(n / 1e3)).toLocaleString("pt-BR")} KB`;
+  return `${(n / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
+}
+const MASCARA_VERSAO = 3; // 3 = móvel suspenso acima da altura do robô não esconde o piso (GEO-001, 12/12/2026); 2 = blocos sólidos
+// altura do robô e margem de segurança (cm), para a máscara do piso (GEO-001): móvel com a base acima de altura + margem
+// não esconde o piso (o robô passa embaixo). Padrão igual ao FOLGA_ROBO do co-house-cima.js; cada casa ajusta no robô.
+const ROBO_ALTURA_PADRAO = 10, ROBO_MARGEM_PADRAO = 0;
+// ações que acontecem dentro de um menu flutuante, ou que o abrem: não fecham os menus
+const CO_MENU_ACOES = new Set(["exc-menu", "menu-olho", "menu-leg", "menu-add", "item-menu", "olho-ex", "olho-robo", "olho-rot", "legenda"]);
+const CO_LIGA = ["switch", "light", "input_boolean", "fan", "group"]; // o que liga e desliga uma luz
+// Marca do arquivo do editor (13/12/2026): o publicador troca "fonte" pela marca do arquivo publicado e grava a mesma em
+// co-house-build.json. Página guardada no navegador com outra marca = editor de antes da última publicação: não salva.
+const CO_EDITOR_BUILD = "fonte";
+const PROTOCOLO = 3; // gravação com rascunho e revisão (0.17); 3 desde 13/12/2026. A integração recusa editor de outro protocolo
+
 /* ---------- leitura do .sh3d (um .zip com o Home.xml dentro) ---------- */
 
 const CoHouseSh3d = (() => {
@@ -32,9 +69,15 @@ const CoHouseSh3d = (() => {
         const ini = local + 30 + u16(b, local + 26) + u16(b, local + 28);
         const dados = b.subarray(ini, ini + tam);
         if (metodo === 0) return dados;
-        if (metodo !== 8) throw new Error(`Compressão não suportada (${metodo}).`);
-        const s = new Blob([dados]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-        return new Uint8Array(await new Response(s).arrayBuffer());
+        if (metodo !== 8) throw new Error(`Este projeto usa uma compressão que o Co-House não lê (${metodo}). Salve de novo no Sweet Home 3D.`);
+        if (typeof DecompressionStream === "undefined") throw new Error("Este navegador é antigo demais para ler o projeto. Use o Chrome, o Edge, o Firefox ou o Safari atualizados.");
+        if (ini + tam > b.length) throw new Error("O projeto está incompleto (o arquivo foi cortado, talvez numa cópia ou download interrompido). Salve de novo no Sweet Home 3D.");
+        try {
+          const s = new Blob([dados]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+          return new Uint8Array(await new Response(s).arrayBuffer());
+        } catch (e) {
+          throw new Error("O projeto está corrompido (uma parte dele não abre). Abra e salve de novo no Sweet Home 3D.");
+        }
       };
       o += 46 + lNome + lExtra + lCom;
     }
@@ -108,6 +151,14 @@ const CoHouseSh3d = (() => {
       angulo: +num(d, "angle").toFixed(4), elevacao: +num(d, "elevation").toFixed(1), altura: +num(d, "height").toFixed(1),
     }));
 
+    // Móveis (planta 2D do robô): o que está no chão ou suspenso baixo; o que fica alto na parede (TV, ar, aéreo) e o que é
+    // fino demais (espelho, ripado) fica de fora. Posição = centro (cm), w × d = tamanho, ang = giro, elev = altura do chão.
+    const moveis = [...doc.getElementsByTagName("pieceOfFurniture")].filter((m) => m.getAttribute("visible") !== "false").map((m) => ({
+      nome: (m.getAttribute("name") || "").replace(/\+/g, " ").trim(), x: +num(m, "x").toFixed(1), y: +num(m, "y").toFixed(1),
+      w: +num(m, "width").toFixed(1), d: +num(m, "depth").toFixed(1), h: +num(m, "height").toFixed(1),
+      elev: +num(m, "elevation").toFixed(1), ang: +num(m, "angle").toFixed(4), cat: String(m.getAttribute("catalogId") || "").split("#").pop().slice(0, 40),
+    })).filter((m) => m.elev < 120 && Math.min(m.w, m.d) >= 5 && (m.elev < 5 || m.w * m.d >= 900)); // pequeno e em cima de outro móvel: fora
+
     const cameras = [];
     for (const c of doc.querySelectorAll("camera, observerCamera")) {
       const tipo = c.getAttribute("attribute");
@@ -115,7 +166,7 @@ const CoHouseSh3d = (() => {
       cameras.push({ nome, tipo, x: num(c, "x"), y: num(c, "y"), z: num(c, "z"), yaw: num(c, "yaw"), pitch: num(c, "pitch"), fov: num(c, "fieldOfView", 1.1) });
     }
     if (!luzes.length && !comodos.length && !paredes.length) throw new Error("Não achei paredes, cômodos nem luzes no projeto.");
-    return { luzes, comodos, paredes, portas, cameras, alturaParede, semNome };
+    return { luzes, comodos, paredes, portas, moveis, cameras, alturaParede, semNome };
   }
 
   async function ler(buf) {
@@ -148,7 +199,7 @@ const CoHouseSh3d = (() => {
     return [cam.x + t * X, cam.y + t * Z];
   }
 
-  return { ler, casa, projetor, chao };
+  return { ler, casa, projetor, chao, zip };
 })();
 window.CoHouseSh3d = CoHouseSh3d;
 
@@ -162,12 +213,13 @@ const CoHouseGerar = (() => {
   function luzes(cfg, todas) {
     const lig = cfg.ligacoes?.luzes || {};
     const m = new Map();
-    for (const i of cfg.imagens?.itens || []) {
+    for (const i of (cfg.imagens?.itens || []).filter((x) => ["acesa", "cor", "mapa"].includes(x?.tipo))) { // "nao" fica guardado, fora da planta
       const l = m.get(i.luz) || { nome: i.luz, itens: [] };
       l.itens.push(i);
       m.set(i.luz, l);
     }
     for (const [nome, g] of Object.entries(lig)) if (g?.extra && !m.has(nome)) m.set(nome, { nome, itens: [], extra: true }); // botão novo sem imagem
+    for (const g of Object.values(lig)) if (g?.botao && lig[g.botao] && !m.has(g.botao)) m.set(g.botao, { nome: g.botao, itens: [] }); // botão cujas imagens acendem todas com outra entidade
     return [...m.values()].map((l) => {
       const g = lig[l.nome] || {};
       const rgb = l.itens.some((i) => i.tipo === "mapa");
@@ -248,6 +300,20 @@ const CoHouseGerar = (() => {
       if (g.opcoes?.energia && g.power) { out.power = g.power; if (g.desligar === "lampada") out.light_only = true; }
       return out;
     };
+    // Segurar (13/12/2026): imagens do botão que acendem com outra lâmpada (ligação com "botao"). O escolhido no editor
+    // (botoes[chave].hold; "" = detalhes do próprio botão) vale; sem escolha, o ícone salvo fica como está (planta
+    // antiga); sem nada, a 1ª lâmpada dessas imagens. A reserva dela vai junto (hold_fallback).
+    const segurar = (ic, l, b) => {
+      if (!l) return ic;
+      let alvo;
+      if (b && "hold" in b) alvo = b.hold || "";
+      else if (ic.hold) return ic;
+      else alvo = ls.filter((x) => x !== l && x.entity && x.lig.botao === l.nome).map((x) => x.entity).find((e) => e.startsWith("light.") && e !== ic.entity) || "";
+      const { hold: _h, hold_fallback: _hf, ...out } = ic;
+      if (!alvo) return out;
+      const fb = ls.find((x) => x.entity === alvo)?.lig.fallback;
+      return { ...out, hold: alvo, ...(Array.isArray(fb) && fb.length ? { hold_fallback: fb } : {}) };
+    };
     const r2 = (v) => Math.round(v * 100) / 100;
     for (const ic0 of cfg.icons || []) {
       const { oculto: _o, ...ic } = ic0;
@@ -256,12 +322,13 @@ const CoHouseGerar = (() => {
       const b = botoes[chave] || {};
       const j = jeito(b, ic);
       lista.push({ chave, nome: luz?.nome || ic.entity, luz: luz?.nome, imagens: luz?.itens.length || 0, x: b.x ?? ic.x, y: b.y ?? ic.y, oculto: !!b.oculto, origem: "planta atual", ...j });
-      const pronto = aplicarJeito(energia({ ...ic, x: b.x ?? ic.x, y: b.y ?? ic.y }, luz && luz.entity === ic.entity ? luz.lig : null), j);
+      const pronto = segurar(aplicarJeito(energia({ ...ic, x: b.x ?? ic.x, y: b.y ?? ic.y }, luz && luz.entity === ic.entity ? luz.lig : null), j), luz && luz.entity === ic.entity ? luz : null, botoes[chave]);
       icons.push(b.oculto ? { ...pronto, oculto: true } : pronto); // excluído fica guardado (o card não mostra) para poder voltar
     }
     const feitos = new Set(), novas = [];
     for (const l of ls) {
       if (l.entity && (cfg.icons || []).some((ic) => representa(ic, l.entity))) continue;
+      if (l.lig.botao && ls.some((x) => x.nome === l.lig.botao)) continue; // imagem com outra entidade: é do botão de outra luz
       if (feitos.has(l.chave)) continue; // duas luzes com a mesma entidade: um botão só
       feitos.add(l.chave);
       novas.push(l);
@@ -285,7 +352,7 @@ const CoHouseGerar = (() => {
       }
       if (l.lig.restore) ic.restore = l.lig.restore;
       if (l.lig.saved) ic.saved = l.lig.saved;
-      icons.push(aplicarJeito(ic, j));
+      icons.push(segurar(aplicarJeito(ic, j), l, b));
     }
     return { image: cfg.imagens?.base ? url(cfg.imagens.base) : cfg.image, layers: layers.map((x) => x[1]), icons, lista };
   }
@@ -296,26 +363,159 @@ window.CoHouseGerar = CoHouseGerar;
 
 /* ---------- o item da barra lateral ---------- */
 
+// Calibração planta → robô (0.9.0). pts = [{ px, py, rx, ry }]: ponto na planta (% da imagem) e o mesmo ponto em
+// coordenadas do robô. ratio = largura/altura da imagem (a planta em % não tem a mesma escala nos dois eixos).
+// 2 pontos: escala + giro + deslocamento (sem espelhar). 3 ou mais: ajuste completo (mínimos quadrados).
+// Devolve { paraRobo(px, py) -> [rx, ry], erro (média, em unidades do robô; 0 com 2 pontos), escala (unid. por % da altura) } ou null.
+function coHouseCalibrar(pts, ratio) {
+  const ok = (Array.isArray(pts) ? pts : []).filter((p) => p && [p.px, p.py, p.rx, p.ry].every((v) => Number.isFinite(Number(v))))
+    .map((p) => ({ u: Number(p.px) * (Number(ratio) || 1), v: Number(p.py), rx: Number(p.rx), ry: Number(p.ry) }));
+  if (ok.length < 2) return null;
+  const r = Number(ratio) || 1;
+  if (ok.length === 2) {
+    const [a, b] = ok, du = b.u - a.u, dv = b.v - a.v, d2 = du * du + dv * dv;
+    if (d2 < 1e-9) return null;
+    const ex = b.rx - a.rx, ey = b.ry - a.ry;
+    const re = (ex * du + ey * dv) / d2, im = (ey * du - ex * dv) / d2; // A = (r2-r1)/(p2-p1) em números complexos
+    const f = (u, v) => [re * (u - a.u) - im * (v - a.v) + a.rx, im * (u - a.u) + re * (v - a.v) + a.ry];
+    return { paraRobo: (px, py) => f(px * r, py), erro: 0, escala: Math.hypot(re, im) };
+  }
+  // mínimos quadrados: rx = a·u + b·v + c ; ry = d·u + e·v + f
+  const S = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], Tx = [0, 0, 0], Ty = [0, 0, 0];
+  for (const p of ok) {
+    const q = [p.u, p.v, 1];
+    for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) S[i][j] += q[i] * q[j]; Tx[i] += q[i] * p.rx; Ty[i] += q[i] * p.ry; }
+  }
+  const resolver = (M, y) => { // Cramer 3x3
+    const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(M);
+    if (Math.abs(D) < 1e-9) return null;
+    return [0, 1, 2].map((k) => det(M.map((lin, i) => lin.map((v, j) => (j === k ? y[i] : v)))) / D);
+  };
+  const cx = resolver(S, Tx), cy = resolver(S, Ty);
+  if (!cx || !cy) return null; // pontos em linha reta: não dá para saber o outro eixo
+  const f = (u, v) => [cx[0] * u + cx[1] * v + cx[2], cy[0] * u + cy[1] * v + cy[2]];
+  const erro = ok.reduce((s, p) => { const [x, y] = f(p.u, p.v); return s + Math.hypot(x - p.rx, y - p.ry); }, 0) / ok.length;
+  return { paraRobo: (px, py) => f(px * r, py), erro, escala: Math.sqrt(Math.abs(cx[0] * cy[1] - cx[1] * cy[0])) };
+}
+
+// Centro de um polígono pela ÁREA (pts em % da planta). Mesma conta do card (co-house-card.js).
+function coCentroPoligono(pts) {
+  const p = (pts || []).map((q) => [Number(q[0]), Number(q[1])]).filter((q) => Number.isFinite(q[0]) && Number.isFinite(q[1]));
+  if (!p.length) return [0, 0];
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < p.length; i++) { const [x0, y0] = p[i], [x1, y1] = p[(i + 1) % p.length], c = x0 * y1 - x1 * y0; a += c; cx += (x0 + x1) * c; cy += (y0 + y1) * c; }
+  if (Math.abs(a) < 1e-9) return [p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length];
+  return [cx / (3 * a), cy / (3 * a)];
+}
+
+// Nome amigável de uma entidade (12/12/2026, docs/LINGUAGEM.md) — IDÊNTICO no card e no editor. Usa o nome que a
+// pessoa deu no HA; desfaz a repetição que o HA cria quando aparelho e entidade têm o mesmo nome ("Robô Robô");
+// sem entidade no HA, mostra o código legível ("Ar condicionado ml"), nunca "climate.x" como título.
+function coNome(st, eid, reserva) {
+  let n = String(st?.attributes?.friendly_name || "").trim().replace(/\s+/g, " ");
+  const p = n.split(" ");
+  if (p.length >= 2 && p.length % 2 === 0) {
+    const h = p.length / 2;
+    if (p.slice(0, h).join(" ").toLowerCase() === p.slice(h).join(" ").toLowerCase()) n = p.slice(0, h).join(" ");
+  }
+  if (n) return n;
+  if (reserva) return String(reserva);
+  const id = String(eid || "").split(".")[1] || "";
+  return id ? id.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "";
+}
+
+// Estado do robô em palavras — a MESMA regra no card e no editor. Separa: entidade que não existe (ausente),
+// sem resposta do aparelho (indisponível) e repouso. A conexão local de alguns robôs cai e volta a cada poucos
+// minutos: se ele estava disponível há pouco, mostra o último estado com "reconectando" em vez de piscar.
+function coSituacaoRobo(eid, st, agora = Date.now()) {
+  // memória comum do último estado com resposta: o card e o editor leem a mesma (mesma janela do navegador)
+  const mem = (globalThis.__coRoboUltimo = globalThis.__coRoboUltimo || {});
+  if (st && !["unavailable", "unknown"].includes(st.state)) mem[eid] = { state: st.state, t: agora };
+  const ultimo = mem[eid];
+  const NOMES = { cleaning: "Limpando", docked: "Na base", idle: "Parado", paused: "Pausado", returning: "Voltando à base", error: "Com erro" };
+  if (!st) return { tipo: "ausente", texto: "Robô não existe no HA" };
+  if (st.state === "unavailable" || st.state === "unknown") {
+    if (ultimo && NOMES[ultimo.state] && agora - ultimo.t < 180000) return { tipo: "reconectando", texto: `${NOMES[ultimo.state]} · reconectando` };
+    return { tipo: "indisponivel", texto: "Sem conexão" };
+  }
+  return { tipo: st.state === "error" ? "erro" : "ok", texto: NOMES[st.state] || st.state };
+}
+
+// Texto da situação do robô, igual no card e no editor: o sensor de situação do Co-Vacuum para esse robô, quando existe
+// (ele sabe mais: "Sem conexão local", "Limpando a Sala"…); senão, a leitura do próprio estado (coSituacaoRobo).
+function coTextoRobo(states, eid, agora = Date.now()) {
+  if (!eid || !states) return coSituacaoRobo(eid, undefined, agora).texto;
+  const sen = Object.keys(states).find((e) => e.startsWith("sensor.") && states[e].attributes?.robo === eid && "estado_ha" in (states[e].attributes || {}));
+  const v = sen && states[sen].state;
+  if (v && !["unknown", "unavailable", ""].includes(v)) return v;
+  return coSituacaoRobo(eid, states[eid], agora).texto;
+}
+
+
+// Robô da casa na lista do Co-Vacuum. Ele lista a entidade que ele mesmo cria; a casa pode apontar a entidade de
+// origem (ex.: LocalTuya) que ele controla. "entidade_origem" só existe se o Co-Vacuum mandar (versões futuras).
+function coRoboDoCoVacuum(robos, entidade) {
+  return (Array.isArray(robos) ? robos : []).find((x) => x && entidade && (x.entidade === entidade || x.entidade_origem === entidade)) || null;
+}
+
 class CoHousePanel extends HTMLElement {
+  /*
+    Rascunho (0.17): tudo o que se muda no editor (as três abas) fica em memória até Salvar.
+      _sh3d (importação nova) · _esc (o que é cada imagem) · _lig (entidades, cômodos ↔ áreas) · _botoes / _icons · _meds
+      _extras (saudação, luzes acesas) · _rb (robô e calibração) · _apagar (imagens publicadas a apagar) · _gerados (máscara)
+    Imagens enviadas ou geradas vão para o rascunho da sessão na integração (rascunhos/<_sessao>/): a planta publicada só
+    muda ao Salvar. Desfazer/Refazer cobre as edições (_estadoPlanta); importar e enviar arquivos têm o próprio desfazer.
+  */
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     this._modo = "ver";
     this._cfg = null;
-    this._imp = null; // importação em andamento (ainda não salva)
-    window.addEventListener("keydown", (ev) => this._tecla(ev));
+    this._apagar = [];
+    this._teclaFn = (ev) => this._tecla(ev);
+    this._sairFn = (ev) => { if (this._modo === "editar" && this._sujo()) { ev.preventDefault(); ev.returnValue = ""; } };
   }
 
-  // Ctrl+Z desfaz e Ctrl+Y (ou Ctrl+Shift+Z) refaz na etapa Planta; dentro de um campo de texto vale o do campo
+  connectedCallback() {
+    window.addEventListener("keydown", this._teclaFn);
+    window.addEventListener("beforeunload", this._sairFn);
+    if (this._hass && this._cfg && !this._assinando) this._assinar();
+    if (this._miniPend) this._agendarMiniaturas("gerando"); // voltou para a tela: continua esperando as miniaturas
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("keydown", this._teclaFn);
+    window.removeEventListener("beforeunload", this._sairFn);
+    this._gravarRascunhoLocal(); // saiu pela barra lateral: o rascunho fica guardado neste navegador
+    this._assinando?.then((u) => u?.()).catch(() => {});
+    this._assinando = null;
+    clearTimeout(this._miniT); // fora da tela não fica perguntando pelas miniaturas (até 40 vezes)
+    this._miniT = null;
+  }
+
+  // Ctrl+Z desfaz e Ctrl+Y (ou Ctrl+Shift+Z) refaz no editor; Ctrl+S salva; Esc fecha o que estiver aberto
   _tecla(ev) {
-    if (!this.isConnected || this._modo !== "editar" || this._passo !== 3) return;
+    if (!this.isConnected || this._modo !== "editar") return;
+    if (ev.key === "Escape" && (this._dialogo || this._zoom || this._versoesAbertas || this._menusAbertos())) {
+      ev.preventDefault();
+      if (this._dialogo) this._acao("dlg", { dataset: { v: "cancelar" } });
+      else if (this._zoom) { const k = this._zoomNome; this._zoom = null; this._render(); this.shadowRoot.querySelector(`[data-a="img-ver"][data-k="${CSS.escape(k || "")}"]`)?.focus(); }
+      else if (this._menusAbertos()) { const volta = this._menuFl || (this._menuAdd ? "menu-add" : this._itemMenu ? "item-menu" : ""); this._fecharMenus(); this._render(); if (volta) this.shadowRoot.querySelector(`[data-a="${volta}"]`)?.focus(); }
+      else { this._versoesAbertas = false; this._render(); }
+      return;
+    }
+    if (this._dialogo) return;
+    if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "s") { ev.preventDefault(); this._salvar(); return; }
     const alvo = ev.composedPath?.()[0];
     if (alvo && (/^(INPUT|TEXTAREA|SELECT)$/.test(alvo.tagName) || alvo.isContentEditable)) return;
-    if ((ev.key === "Delete" || ev.key === "Backspace") && this._sel && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (!this._pronto) return;
+    if (this._passo === 3 && (ev.key === "Delete" || ev.key === "Backspace") && this._sel && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       // Delete apaga o que está selecionado (dá para voltar com Ctrl+Z)
       ev.preventDefault();
       const s = String(this._sel);
-      if (s.startsWith("med:")) this._acaoPlanta("med-excluir", { dataset: { m: s.slice(4) } });
+      if (s === "robo") this._acaoPlanta("robo-excluir", { dataset: {} });
+      else if (s.startsWith("med:")) this._acaoPlanta("med-excluir", { dataset: { m: s.slice(4) } });
       else if (s.startsWith("ex:")) this._acaoPlanta("ex-esconder", { dataset: { x: s.slice(3) } });
       else this._acaoPlanta("bt-excluir", { dataset: {} });
       return;
@@ -327,7 +527,15 @@ class CoHousePanel extends HTMLElement {
     this._voltar(k === "y" || ev.shiftKey ? 1 : -1);
   }
 
-  _estadoPlanta() { return JSON.stringify([this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras]); }
+  // Estado editável do rascunho (o que Desfazer/Refazer troca e o que diz se há mudança). Ordem fixa: o rascunho guardado
+  // no navegador usa a mesma lista.
+  _estadoPlanta() { return JSON.stringify([this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras, this._rb ?? null, this._apagar || []]); }
+
+  _porEstado(texto) {
+    const e = JSON.parse(texto);
+    [this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras, this._rb] = e;
+    this._apagar = e[7] || [];
+  }
 
   _empilhar(antes) {
     if (!antes || antes === this._estadoPlanta()) return;
@@ -337,17 +545,201 @@ class CoHousePanel extends HTMLElement {
     const d = this.shadowRoot.querySelector('[data-a="desfazer"]'), r = this.shadowRoot.querySelector('[data-a="refazer"]');
     if (d) d.disabled = false;
     if (r) r.disabled = true;
+    this._mostrarEstado();
+    this._agendarRascunhoLocal();
   }
 
   _voltar(dir) {
+    if (!this._pronto) return;
     this._desf = this._desf || [];
     this._ref = this._ref || [];
     const de = dir < 0 ? this._desf : this._ref, para = dir < 0 ? this._ref : this._desf;
     if (!de.length) return;
     para.push(this._estadoPlanta());
-    [this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras] = JSON.parse(de.pop());
+    this._porEstado(de.pop());
     this._render();
   }
+
+  /* ---------- rascunho: mudança, sessão, guardar no navegador ---------- */
+
+  // Há algo no rascunho diferente do que está publicado?
+  _sujo() {
+    if (!this._pronto) return false;
+    return this._sh3d !== undefined || this._estadoPlanta() !== this._baseEstado || (this._imgs || []).some((i) => i.origem === "rascunho");
+  }
+
+  _textoEstado() {
+    if (this._salvando) return ["Salvando…", "andando"];
+    if (this._protocoloVelho) return ["Recarregue a página para salvar", "erro"];
+    if (!this._pronto) return ["", ""];
+    return this._sujo() ? ["Mudanças não salvas", "sujo"] : ["Tudo salvo", "limpo"];
+  }
+
+  // Atualiza só o aviso de mudança e o botão Salvar (sem redesenhar a tela)
+  _mostrarEstado() {
+    const el = this.shadowRoot.querySelector(".estado"), bt = this.shadowRoot.querySelector('[data-a="salvar"]');
+    const [t, c] = this._textoEstado();
+    if (el) { (el.querySelector("span") || el).textContent = t; el.className = `estado ${c}`; }
+    if (bt) bt.disabled = !this._podeSalvar();
+  }
+
+  _podeSalvar() { return this._pronto && !this._salvando && !this._protocoloVelho && this._sujo(); }
+
+  _novaSessao() {
+    const b = new Uint8Array(10);
+    crypto.getRandomValues(b);
+    return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  }
+
+  _chaveRascunho() { return `co_house_rascunho:${this._casa}:${this._hass?.user?.id || "?"}`; }
+
+  _agendarRascunhoLocal() {
+    clearTimeout(this._rascT);
+    this._rascT = setTimeout(() => this._gravarRascunhoLocal(), 700);
+  }
+
+  // Guarda o rascunho neste navegador (casa, usuário e a revisão em que a edição começou): sair pela barra lateral ou
+  // fechar a aba não perde o trabalho. Sem mudança: apaga.
+  _gravarRascunhoLocal() {
+    clearTimeout(this._rascT);
+    if (!this._pronto || !this._casa || this._recuperavel) return;
+    try {
+      if (!this._sujo()) { localStorage.removeItem(this._chaveRascunho()); return; }
+      const d = { v: 1, casa: this._casa, usuario: this._hass?.user?.id || "?", revisao: this._rev, sessao: this._sessao, quando: Date.now(),
+        passo: this._passo, estado: this._estadoPlanta(), gerados: this._gerados || null, sh3d: this._sh3d ?? null };
+      try { localStorage.setItem(this._chaveRascunho(), JSON.stringify(d)); }
+      catch (e) { localStorage.setItem(this._chaveRascunho(), JSON.stringify({ ...d, sh3d: null, semSh3d: this._sh3d !== undefined })); } // cheio: sem o Sweet Home (importa de novo)
+    } catch (e) { /* sem armazenamento: só não recupera */ }
+  }
+
+  _lerRascunhoLocal() {
+    try {
+      const d = JSON.parse(localStorage.getItem(this._chaveRascunho()) || "null");
+      return d && d.v === 1 && d.casa === this._casa && d.usuario === (this._hass?.user?.id || "?") && typeof d.estado === "string" ? d : null;
+    } catch (e) { return null; }
+  }
+
+  _apagarRascunhoLocal() { try { localStorage.removeItem(this._chaveRascunho()); } catch (e) { /* idem */ } }
+
+  // Volta o editor para o que está publicado (sem mexer na integração)
+  _limparRascunho() {
+    this._esc = this._lig = this._imgs = this._icons = this._botoes = this._meds = this._extras = this._versoes = this._gerado = null;
+    this._rb = undefined; this._sh3d = undefined; this._shBuf = null; this._gerados = null; this._apagar = [];
+    this._desf = []; this._ref = []; this._sel = null; this._marcando = null; this._rbTeste = null;
+    this._autoPos = {}; this._autoTentou = null; this._autoRodando = false; this._outraTela = false; this._recuperavel = null;
+    this._pronto = false; this._msg = null; this._apagando = null; this._menuAdd = false;
+  }
+
+  // Abre o editor: carrega imagens, ligações e o estado de trabalho de uma vez; guarda o ponto de partida (para saber o
+  // que mudou) e oferece o rascunho guardado neste navegador, se houver.
+  async _abrirEditor() {
+    if (this._pronto || this._abrindo || !this._cfg) return;
+    this._abrindo = true;
+    this._conferirBuild();
+    this._render();
+    try {
+      if (!this._sessao) this._sessao = this._novaSessao();
+      await this._carregarImagens();
+      await this._prepararEtapa3();
+      this._iniciarTrabalho();
+      this._desf = []; this._ref = [];
+      this._baseEstado = this._estadoPlanta();
+      this._pronto = true;
+      const d = this._lerRascunhoLocal();
+      if (d && (d.estado !== this._baseEstado || d.sh3d || d.semSh3d || d.sessao !== this._sessao)) this._recuperavel = d;
+      else if (d) this._apagarRascunhoLocal();
+    } catch (e) {
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para abrir o editor. Tente de novo.") };
+    }
+    this._abrindo = false;
+    this._render();
+  }
+
+  async _recuperarRascunho() {
+    const d = this._recuperavel;
+    if (!d) return;
+    this._recuperavel = null;
+    const antigo = this._sessao;
+    this._porEstado(d.estado);
+    this._sh3d = d.sh3d || undefined;
+    this._gerados = d.gerados || null;
+    this._sessao = d.sessao || this._sessao;
+    this._rev = d.revisao ?? this._rev; // começou em outra revisão: o Salvar avisa se a casa mudou desde então
+    this._passo = d.passo || this._passo;
+    this._desf = []; this._ref = [];
+    if (antigo && antigo !== this._sessao) this._descartarSessao(antigo);
+    await this._carregarImagens();
+    this._msg = d.semSh3d ? { erro: true, texto: "O Sweet Home importado não coube no navegador: importe o .sh3d de novo." }
+      : { texto: `Rascunho de ${new Date(d.quando).toLocaleString("pt-BR")} recuperado.${d.revisao !== this._revPublicada ? " A planta foi salva depois disso: ao salvar, você vai escolher o que fica." : ""}` };
+    this._render();
+    this._gravarRascunhoLocal();
+  }
+
+  _descartarRascunhoGuardado() {
+    const d = this._recuperavel;
+    this._recuperavel = null;
+    this._apagarRascunhoLocal();
+    if (d?.sessao && d.sessao !== this._sessao) this._descartarSessao(d.sessao);
+    this._render();
+  }
+
+  _descartarSessao(sessao) {
+    if (!sessao) return Promise.resolve();
+    return this._hass.connection.sendMessagePromise({ type: "co_house/rascunho_descartar", casa: this._casa, sessao }).catch(() => {});
+  }
+
+  // Descartar tudo: apaga as imagens do rascunho e volta ao publicado
+  async _descartarTudo() {
+    await this._descartarSessao(this._sessao);
+    this._apagarRascunhoLocal();
+    this._sessao = this._novaSessao();
+    this._limparRascunho();
+  }
+
+  // Lê de novo a casa publicada (outra tela salvou ou o usuário escolheu ver a versão nova)
+  async _recarregarCasa() {
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/config", casa: this._casa });
+      this._cfg = r?.config || {};
+      this._rev = this._revPublicada = r?.revisao ?? "";
+    } catch (e) {
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para ler a casa.") };
+    }
+    if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); }
+    if (this._modo === "editar") { this._limparRascunho(); await this._abrirEditor(); } else this._render();
+  }
+
+  // Página em cache (13/12/2026): o ?v= dos arquivos só muda quando o HA reinicia, então uma aba aberta antes da última
+  // publicação continua com o editor velho (que já gravou por cima, sem conflito, com regras antigas). Confere a marca do
+  // arquivo no ar; diferente = pede para recarregar e não salva (o rascunho fica neste navegador). Sem resposta: segue.
+  async _conferirBuild() {
+    try {
+      const r = await fetch(`/co_house/static/co-house-build.json?t=${Date.now()}`, { cache: "no-store" });
+      const j = r.ok ? await r.json() : null;
+      if (j?.build && j.build !== CO_EDITOR_BUILD) {
+        if (!this._protocoloVelho) { this._protocoloVelho = true; this._render(); }
+        return false;
+      }
+    } catch (e) { /* sem resposta: não bloqueia */ }
+    return true;
+  }
+
+  // Aviso da integração: a planta foi salva (aqui ou em outra tela)
+  _eventoCasa(ev) {
+    if (ev?.casa !== this._casa || this._salvando) return;
+    if (ev.revisao) this._revPublicada = ev.revisao;
+    if (ev.revisao && ev.revisao === this._rev) return;
+    if (this._modo === "editar" && this._pronto && this._sujo()) { this._outraTela = true; this._render(); return; }
+    this._recarregarCasa();
+  }
+
+  _assinar() {
+    if (this._assinando || !this._hass?.connection) return;
+    this._assinando = this._hass.connection.subscribeMessage((ev) => this._eventoCasa(ev), { type: "co_house/assinar" }).catch(() => null);
+  }
+
+  // Pergunta na tela (Salvar/Descartar, conflito, voltar versão): { titulo, texto, botoes: [[valor, rótulo, classe]], acao(valor) }
+  _perguntar(d) { this._dialogo = d; this._render(); }
 
   set panel(p) { this._panel = p; this._carregar(); }
   set narrow(n) { const mudou = this._narrow !== n; this._narrow = n; if (mudou && this._hass && this._cfg) this._render(); else this._menu(); }
@@ -362,25 +754,45 @@ class CoHousePanel extends HTMLElement {
   _e(v) { return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
   get _admin() { return !!this._hass?.user?.is_admin; }
 
+  // Erro em português e sem jargão (a tradução fica no card, que o HA carrega em todas as telas)
+  _erroTexto(e, padrao, de) { return (window.coHouseErroTexto || ((x, p) => x?.message || p))(e, padrao, de); }
+
   async _carregar() {
     if (!this._hass || this._pedindo) return;
     this._pedindo = true;
     try {
+      let r = null;
       if (!this._casa) { // a casa e o nome vêm da integração (a que foi criada ao instalar)
-        const c = await this._hass.connection.sendMessagePromise({ type: "co_house/casas" });
+        // As duas perguntas vão juntas (optimize, 12/12): sem "casa", a integração responde a casa padrão. Se a resposta
+        // for de outra casa (não deveria), pergunta de novo pelo nome, como antes.
+        const [c, r0] = await Promise.all([this._hass.connection.sendMessagePromise({ type: "co_house/casas" }),
+          this._hass.connection.sendMessagePromise({ type: "co_house/config" })]);
         this._casa = c?.padrao;
         this._nome = c?.nome;
         this._versao = c?.versao;
+        this._protocoloVelho = c?.protocolo !== PROTOCOLO; // integração de outra versão: esta página está em cache
+        if (r0?.casa === this._casa) r = r0;
       }
-      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/config", casa: this._casa });
+      if (!r) r = await this._hass.connection.sendMessagePromise({ type: "co_house/config", casa: this._casa });
       this._cfg = r?.config || {};
-      this._erro = "";
+      this._rev = this._revPublicada = r?.revisao ?? "";
+      this._erroLer = "";
+      this._danificado = false;
+      // cópia da casa publicada para o card da tela Casa usar ao ser criado (não pede de novo); vale uma vez
+      this._casaLida = r?.config ? { casa: this._casa, config: JSON.parse(JSON.stringify(r.config)) } : null;
     } catch (e) {
-      this._cfg = {};
-      this._erro = e?.message || "A integração não respondeu.";
+      // falhou ao ler: NÃO é casa vazia (abrir o assistente e salvar apagaria a planta). Mostra o erro e "Tentar de novo".
+      this._cfg = null;
+      this._danificado = e?.code === "danificado";
+      this._erroLer = this._danificado ? "O arquivo da planta está danificado (não dá para ler)." : this._erroTexto(e, "A integração Co-House não respondeu.");
     }
     this._pedindo = false;
-    if (!this._cfg.image && this._admin && this._modo === "ver") this._modo = "editar"; // casa vazia: abre o assistente
+    if (this._cfg) this._assinar();
+    if (this._cfg && !this._cfg.image && this._admin && this._modo === "ver") { // casa vazia: abre o assistente
+      this._modo = "editar";
+      this._passo = 1;
+      this._abrirEditor();
+    }
     this._render();
   }
 
@@ -392,35 +804,81 @@ class CoHousePanel extends HTMLElement {
   _render() {
     if (!this._hass) return;
     const nome = this._nome || "Casa";
-    const editar = this._modo === "editar";
+    const editar = this._modo === "editar" && !!this._cfg;
     const temPlanta = !!this._cfg?.image;
-    const topo = editar || !temPlanta ? `
+    const topo = editar ? this._barraEditor() : !temPlanta ? `
       <header class="topo">
         <ha-menu-button></ha-menu-button>
-        <h1>${editar ? "Configurar a planta" : "Co-House"} <span>· ${this._e(nome)}</span></h1>
+        <h1>Co-House <span title="${this._e(nome)}">· ${this._e(nome)}</span>${editar ? ` <em class="chip">Editando</em>` : ""}</h1>
         ${editar && temPlanta ? `<button class="bt" data-a="modo">Ver a planta</button>` : ""}
       </header>` : `
       <div class="flut">
-        ${this._narrow ? `<button class="fb menu" data-a="menu" aria-label="Abrir o menu do Home Assistant"><ha-icon icon="mdi:menu"></ha-icon></button>` : "<span></span>"}
-        ${this._admin ? `<button class="fb" data-a="modo" aria-label="Configurar a planta" title="Configurar a planta"><ha-icon icon="mdi:cog"></ha-icon></button>` : ""}
+        ${this._narrow ? `<button class="fb fb-ha" data-a="menu" aria-label="Abrir o menu do Home Assistant"><ha-icon icon="mdi:menu"></ha-icon></button>` : "<span></span>"}
+        ${this._admin && this._cfg?.resumo === "livre" ? `<button class="fb" data-a="modo" aria-label="Configurar a planta" title="Configurar a planta"><ha-icon icon="mdi:cog"></ha-icon></button>` : ""}
       </div>`;
+    const corpo = this._erroLer && !this._cfg ? this._telaErro() : this._cfg === null ? `<p class="vazio">Carregando…</p>` : editar ? this._editor() : this._ver();
     this.shadowRoot.innerHTML = `
       <style>${CoHousePanel.css}</style>
       ${topo}
-      <main class="${editar ? `editor${this._passo === 3 ? " larga" : ""}` : temPlanta ? "ver cheia" : "ver"}">${this._cfg === null ? `<p class="vazio">Carregando…</p>` : editar ? this._editor() : this._ver()}</main>
+      <main class="${editar ? "editor" : temPlanta ? "ver cheia" : "ver"}">${corpo}</main>
       ${this._aviso ? `<div class="toast" role="status">${this._e(this._aviso)}</div>` : ""}
-      ${this._zoom && editar ? `<div class="zoom" data-a="zoom-fechar" role="dialog" aria-label="${this._e(this._zoomNome)}"><img src="${this._e(this._zoom)}" alt=""><span>${this._e(this._zoomNome)} · toque para fechar</span></div>` : ""}`;
+      ${this._zoom && editar ? `<div class="zoom" data-a="zoom-fechar" role="dialog" aria-modal="true" tabindex="-1" aria-label="${this._e(this._zoomNome)}"><img src="${this._e(this._zoom)}" alt=""><span>${this._e(this._zoomNome)} · toque ou Esc para fechar</span></div>` : ""}
+      ${editar && this._versoesAbertas ? this._gavetaVersoes() : ""}
+      ${this._dialogo ? this._dialogoHtml() : ""}`;
     this._menu();
     if (!editar && this._cfg?.image) this._montarCard();
-    if (editar && this._imp) this._desenharPrevia();
+    if (editar && this._passo === 1 && this._sh()) this._desenharPrevia();
     if (editar && this._passo > 3) this._passo = 3;
-    if (editar && this._passo === 3) { this._ligarBuscas(); this._ligarArrastar(); }
+    if (editar && this._pronto && this._passo === 3 && this._gerado) { this._ligarBuscas(); this._ligarArrastar(); }
+    if (editar && this._pronto) this._agendarRascunhoLocal();
+    if (this._dialogo) setTimeout(() => this.shadowRoot.querySelector(".dlg [data-a=dlg]")?.focus(), 0);
+    else if (this._zoom && editar) setTimeout(() => this.shadowRoot.querySelector(".zoom")?.focus(), 0);
+    // imagem que não abre (sumiu ou corrompida): marca na lista em vez de figura quebrada
+    this.shadowRoot.querySelectorAll("img[data-arq]").forEach((im) => im.addEventListener("error", () => {
+      const im2 = (this._imgs || []).find((x) => x.arquivo === im.dataset.arq);
+      if (im2?.miniatura && im.src.includes(".webp")) { im.src = im2.url; return; } // sem miniatura: tenta a imagem inteira
+      const caixa = im.closest(".bib-c, .th");
+      if (caixa && !caixa.classList.contains("quebrada")) { caixa.classList.add("quebrada"); caixa.title = "Esta imagem não abre (sumiu ou está corrompida). Envie de novo."; }
+    }));
+    // a busca fica guardada: um redesenho (mudança no HA, seleção) não perde o filtro nem o que foi digitado
+    this.shadowRoot.querySelector(".busca-it")?.addEventListener("input", (ev) => { this._buscaIt = ev.target.value; this._filtrarItens(); });
+    this._filtrarItens();
+    this.shadowRoot.querySelector(".rb-ajustes")?.addEventListener("toggle", (ev) => { this._rbAjustes = ev.target.open; });
+    this.shadowRoot.querySelector(".pos-ex")?.addEventListener("toggle", (ev) => { this._posAberta = ev.target.open; });
+    this.shadowRoot.querySelector(".mais-ap")?.addEventListener("toggle", (ev) => { this._medAparAberta = ev.target.open; });
+    this.shadowRoot.querySelector(".rb-manual")?.addEventListener("toggle", (ev) => { this._rbManual = ev.target.open; });
+    this.shadowRoot.querySelector(".conferir")?.addEventListener("toggle", (ev) => { if (ev.target.open) this._desenharPrevia(); });
+    this.shadowRoot.querySelector(".lista-imgs")?.addEventListener("toggle", (ev) => { this._imgsAbertas = ev.target.open; });
     this.shadowRoot.querySelectorAll("[data-a]").forEach((el) => el.addEventListener(el.tagName === "SELECT" || el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? "change" : "click", (ev) => this._acao(el.dataset.a, el, ev)));
-    const solta = this.shadowRoot.querySelector(".solta");
-    if (solta) {
+    if (!this._foraDoMenuLigado && typeof this.shadowRoot.addEventListener === "function") {
+      this._foraDoMenuLigado = true;
+      this.shadowRoot.addEventListener("pointerdown", (ev) => {
+        if (!this._menusAbertos()) return;
+        if (ev.composedPath().some((n) => n.classList?.contains("menu") || CO_MENU_ACOES.has(n.dataset?.a))) return;
+        this._fecharMenus();
+        this.shadowRoot.querySelectorAll(".menu").forEach((m) => m.remove());
+        this.shadowRoot.querySelectorAll('[aria-haspopup="menu"][aria-expanded="true"]').forEach((b) => b.setAttribute("aria-expanded", "false"));
+      }, true);
+    }
+    if (typeof requestAnimationFrame === "function" && this.shadowRoot.querySelector(".rb-piso-rot")) requestAnimationFrame(() => this._rbRotulosSemColisao());
+    const bTh = this.shadowRoot.querySelector(".busca-th");
+    bTh?.addEventListener("input", (ev) => { this._buscaTh = ev.target.value; this._filtrarTh(); });
+    this._filtrarTh();
+    const bImg = this.shadowRoot.querySelector(".busca-img");
+    bImg?.addEventListener("input", (ev) => {
+      this._buscaImg = ev.target.value;
+      clearTimeout(this._buscaImgT);
+      this._buscaImgT = setTimeout(() => { // a lista, os contadores e o painel da imagem saem dos dados filtrados
+        const de = ev.target.selectionStart, ate = ev.target.selectionEnd;
+        this._render();
+        const i = this.shadowRoot.querySelector(".busca-img");
+        if (i) { i.focus(); try { i.setSelectionRange(de, ate); } catch (e) { /* campo sem seleção */ } }
+      }, 180);
+    });
+    for (const solta of this.shadowRoot.querySelectorAll(".solta, .solta-area")) {
       solta.addEventListener("dragover", (ev) => { ev.preventDefault(); solta.classList.add("sobre"); });
       solta.addEventListener("dragleave", () => solta.classList.remove("sobre"));
-      solta.addEventListener("drop", (ev) => { ev.preventDefault(); solta.classList.remove("sobre"); if (this._passo === 2) this._enviarImagens(ev.dataTransfer.files); else { const f = ev.dataTransfer.files[0]; if (f) this._importar(f); } });
+      solta.addEventListener("drop", (ev) => { ev.preventDefault(); solta.classList.remove("sobre"); ev.stopPropagation(); if (this._passo === 2) this._enviarImagens(ev.dataTransfer.files); else { const f = ev.dataTransfer.files[0]; if (f) this._importar(f); } });
     }
   }
 
@@ -428,7 +886,90 @@ class CoHousePanel extends HTMLElement {
     if (this._cfg?.image) return `<div class="planta"></div>`;
     return `<div class="vazio"><h2>Esta casa ainda não tem planta</h2>
       <p>${this._admin ? "Use o assistente para montar." : "Peça a um administrador para montar a planta."}</p>
-      ${this._admin ? `<button class="bt" data-a="modo">Montar a planta</button>` : ""}${this._erro ? `<p class="erro">${this._e(this._erro)}</p>` : ""}</div>`;
+      ${this._admin ? `<button class="bt" data-a="modo">Montar a planta</button>` : ""}</div>`;
+  }
+
+  _telaErro() {
+    if (this._danificado) return `<div class="vazio" role="alert"><h2>A planta não pôde ser lida</h2><p class="erro">${this._e(this._erroLer)}</p>
+      <p class="nota">${this._admin ? "Dá para voltar para a última versão salva que está boa. O arquivo danificado fica guardado em Versões." : "Peça a um administrador para abrir o item Casa e voltar para uma versão salva."}</p>
+      ${this._admin ? `<button class="bt" data-a="restaurar-boa">Voltar para a última versão boa</button>` : ""}<button class="bt sec" data-a="recarregar">Tentar de novo</button></div>`;
+    return `<div class="vazio" role="alert"><h2>Não deu para ler a casa</h2><p class="erro">${this._e(this._erroLer)}</p>
+      <p class="nota">A planta salva não foi mexida. Se o Home Assistant está reiniciando, espere um pouco.</p>
+      <button class="bt" data-a="recarregar">Tentar de novo</button></div>`;
+  }
+
+  // Casa danificada: volta para a versão guardada mais nova que dá para ler (a danificada vai para o histórico)
+  async _restaurarBoa() {
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/historico", casa: this._casa });
+      const boa = (r?.versoes || []).find((v) => !v.ruim);
+      if (!boa) { this._erroLer = "Não há versão salva boa para voltar. Monte a planta de novo pelo assistente."; this._render(); return; }
+      this._perguntar({ titulo: "Voltar para a última versão boa?", texto: `A planta volta como estava em ${this._quandoVersao(boa.arquivo)}. O arquivo danificado fica guardado em Versões.`,
+        botoes: [["sim", "Voltar para essa versão", ""], ["cancelar", "Cancelar", "sec"]],
+        acao: async () => {
+          try {
+            const x = await this._hass.connection.sendMessagePromise({ type: "co_house/restaurar", casa: this._casa, arquivo: boa.arquivo, revisao: "", forcar: true, protocolo: PROTOCOLO });
+            if (x.faltando?.length) this._msg = { erro: true, texto: `Imagens dessa versão que não existem mais: ${x.faltando.join(", ")}.` };
+            this._avisar(`Voltou para a versão de ${this._quandoVersao(boa.arquivo)}.`);
+          } catch (e) { this._erroLer = this._erroTexto(e, "Não deu para voltar para essa versão."); this._render(); return; }
+          this._danificado = false;
+          await this._carregar();
+        } });
+    } catch (e) { this._erroLer = this._erroTexto(e, "Não deu para ler as versões salvas."); this._render(); }
+  }
+
+  // Barra única do editor: casa, abas (etapas do mesmo rascunho), situação, desfazer/refazer, versões, Salvar e Fechar
+  _barraEditor() {
+    const passo = this._passo || 1, [t, c] = this._textoEstado(), nome = this._nome || "Casa";
+    let feitas = [false, false, false];
+    try { feitas = [!!this._sh(), !!this._baseArq(), !!this._cfg?.image]; } catch (e) { /* ainda carregando */ }
+    const abas = ["Projeto 3D", "Imagens", "Planta"].map((p, i) => {
+      const on = passo === i + 1, f = feitas[i] && !on;
+      return `<button class="aba${on ? " on" : ""}${f ? " feita" : ""}" data-a="passo" data-p="${i + 1}" ${on ? 'aria-current="step"' : ""} title="${p}">
+        <i>${f ? '<ha-icon icon="mdi:check"></ha-icon>' : i + 1}</i><span>${p}</span></button>`;
+    }).join("");
+    const ic = (a, icone, rot, off) => `<button class="ib" data-a="${a}" ${off ? "disabled" : ""} title="${rot}" aria-label="${rot}"><ha-icon icon="${icone}"></ha-icon></button>`;
+    return `<header class="top" role="toolbar" aria-label="Editor da planta">
+      <ha-menu-button></ha-menu-button>
+      <div class="casa"><b title="${this._e(nome)}">${this._e(nome)}</b><small>${!this._sh() && !this._urlBase() ? "Primeira configuração" : "Editando a planta"}</small></div>
+      <nav class="abas" aria-label="Etapas">${abas}</nav>
+      <select class="abas-sel" data-a="passo-sel" aria-label="Etapa">${["Projeto 3D", "Imagens", "Planta"].map((p, i) => `<option value="${i + 1}" ${passo === i + 1 ? "selected" : ""}>${i + 1}. ${p}${feitas[i] && passo !== i + 1 ? " ✓" : ""}</option>`).join("")}</select>
+      <span class="esp"></span>
+      <span class="estado ${c}" role="status"><i></i><span>${t}</span></span>
+      ${ic("desfazer", "mdi:undo", "Desfazer (Ctrl+Z)", !this._desf?.length)}${ic("refazer", "mdi:redo", "Refazer (Ctrl+Y)", !this._ref?.length)}
+      <span class="sep"></span>
+      <button class="bt neu ver" data-a="versoes" aria-expanded="${!!this._versoesAbertas}" title="Versões salvas"><ha-icon icon="mdi:history"></ha-icon><span>Versões</span></button>
+      <button class="bt pri" data-a="salvar" ${this._podeSalvar() ? "" : "disabled"} title="Salvar (Ctrl+S)"><ha-icon icon="mdi:content-save-outline"></ha-icon><span>${this._salvando ? "Salvando…" : "Salvar"}</span></button>
+      ${this._cfg?.image ? `<button class="bt neu fechar" data-a="modo" title="Fechar o editor e ver a planta"><ha-icon icon="mdi:close"></ha-icon><span>Fechar</span></button>` : ""}
+    </header>`;
+  }
+
+  // Avisos do editor (no alto da etapa): página velha, outra tela salvou, rascunho guardado neste navegador
+  _avisosEditor() {
+    const a = [];
+    if (this._protocoloVelho) a.push(`<div class="faixa erro-f" role="alert">O Co-House foi atualizado. <b>Recarregue a página</b> (Ctrl+F5) para continuar editando: esta página é da versão anterior.</div>`);
+    if (this._outraTela) a.push(`<div class="faixa" role="alert">A planta foi salva em outra tela enquanto você editava. Ao salvar, você escolhe o que fica.
+      <button class="bt sec mini" data-a="outra-ver">Ver a versão nova (descarta as suas mudanças)</button></div>`);
+    if (this._recuperavel) {
+      const d = this._recuperavel;
+      a.push(`<div class="faixa" role="alert">Há um rascunho não salvo de ${this._e(new Date(d.quando).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }))}.
+        ${d.revisao !== this._revPublicada ? "A planta foi salva depois dele." : ""}
+        <button class="bt mini" data-a="rasc-recuperar">Recuperar</button><button class="bt sec mini" data-a="rasc-descartar">Descartar</button></div>`);
+    }
+    return a.join("");
+  }
+
+  _dialogoHtml() {
+    const d = this._dialogo;
+    return `<div class="dlg-fundo"><div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t" aria-describedby="dlg-x">
+      <h2 id="dlg-t">${this._e(d.titulo)}</h2><p id="dlg-x">${this._e(d.texto)}</p>
+      <div class="bts">${d.botoes.map(([v, rot, cls]) => `<button class="bt ${cls || "sec"}" data-a="dlg" data-v="${v}">${this._e(rot)}</button>`).join("")}</div></div></div>`;
+  }
+
+  _gavetaVersoes() {
+    return `<div class="gaveta-fundo" data-a="versoes"></div><aside class="gaveta" role="dialog" aria-label="Versões salvas">
+      <div class="gaveta-topo"><h3>Versões salvas</h3><button class="bt sec ic" data-a="versoes" aria-label="Fechar"><ha-icon icon="mdi:close"></ha-icon></button></div>
+      ${this._versoesHtml()}</aside>`;
   }
 
   _montarCard() {
@@ -442,85 +983,227 @@ class CoHousePanel extends HTMLElement {
       this._card = document.createElement("co-house-card");
       this._card.style.setProperty("--header-height", "0px");
       this._card.setConfig({ type: "custom:co-house-card", casa: this._casa });
+      if (this._casaLida?.casa === this._casa) this._card._usarCasa?.(this._casa, this._casaLida.config);
+      this._casaLida = null;
+      this._card._engrenagem = true; // visual novo: a engrenagem fica na pílula do robô, dentro do card
+      this._card.addEventListener("co-house-editar", () => { if (this._admin && this._modo !== "editar") this._acao("modo", { dataset: {} }); });
     }
+    // tela estreita: o botão ≡ do HA fica no canto de cima à esquerda; a pílula da hora começa depois dele
+    this._card.style.setProperty("--co-esq-topo", this._narrow ? "52px" : "0px");
     this._card.hass = this._hass;
     lugar.appendChild(this._card);
   }
 
+  // Sweet Home do rascunho (importação nova) ou o publicado
+  _sh() { return this._sh3d !== undefined ? this._sh3d : this._cfg?.sh3d; }
+
   _editor() {
-    const imp = this._imp, sh = imp?.dados || this._cfg?.sh3d;
-    const passos = ["Sweet Home 3D", "Imagens", "Planta"];
-    const passo = Math.min(this._passo || 1, 3), prontas = 3;
-    const nav = `<ol class="passos">${passos.map((p, i) => i < prontas
-      ? `<li class="${i + 1 === passo ? "on" : ""}"><button data-a="passo" data-p="${i + 1}" ${i + 1 === passo ? 'aria-current="step"' : ""}><b>${i + 1}</b>${p}</button></li>`
-      : `<li class="breve"><b>${i + 1}</b>${p} <small>em breve</small></li>`).join("")}</ol>`;
-    const aviso = this._msg ? `<p class="${this._msg.erro ? "erro" : "ok"}">${this._e(this._msg.texto)}</p>` : "";
-    if (passo === 2) return `${nav}<section class="etapa"><h2>2. Imagens</h2>${aviso}${this._etapa2()}</section>`;
-    if (passo === 3) return `${nav}<section class="etapa"><h2>3. Planta</h2>${aviso}${this._etapaPlanta()}</section>`;
-    const cams = sh?.cameras || [];
-    const camSel = imp ? imp.camera : this._cfg?.sh3d?.camera?.nome;
-    const corpo = !sh ? `
-      <label class="solta">
-        <input type="file" accept=".sh3d" data-a="arquivo" hidden>
-        <strong>Escolha o projeto do Sweet Home 3D (.sh3d)</strong>
-        <span>ou arraste o arquivo para cá. Ele é lido aqui no navegador: para o Home Assistant vão só as posições das luzes,
-        dos cômodos e das paredes, e a câmera dos seus renders.</span>
-      </label>
-      <p class="nota">Opcional: sem o projeto, a planta funciona só com as imagens (os botões você posiciona à mão).</p>
-      <div class="acoes"><button class="bt sec" data-a="passo" data-p="2">Pular: só imagens ›</button></div>` : `
-      <div class="resumo">
-        <div><b>${sh.comodos.length}</b> cômodos</div><div><b>${sh.luzes.filter((l) => l.origem !== "cômodo").length}</b> luzes com nome</div>
-        <div><b>${sh.paredes.length}</b> paredes</div><div><b>${sh.portas.length}</b> portas e janelas</div>
-        ${sh.semNome ? `<div class="mudo"><b>${sh.semNome}</b> lâmpadas sem nome (agrupadas pelo cômodo)</div>` : ""}
-      </div>
-      <section class="bloco">
-        <h3>Câmera dos renders</h3>
-        <p class="nota">Escolha a câmera que você usou para renderizar as imagens. As linhas por cima da planta mostram onde
-        ficam as paredes por essa câmera: se elas caírem em cima das paredes da imagem, está certo.</p>
-        <select data-a="camera">${[["Pontos de vista salvos no projeto", cams.filter((c) => c.tipo === "storedCamera")],
-          ["Posição atual da câmera (não salva)", cams.filter((c) => c.tipo !== "storedCamera")]].filter(([, l]) => l.length).map(([g, l]) =>
-          `<optgroup label="${g}">${l.map((c) => `<option ${c.nome === camSel ? "selected" : ""}>${this._e(c.nome)}</option>`).join("")}</optgroup>`).join("")}</select>
-        <p class="nota">Escolha o ponto de vista que você usou para renderizar as imagens (no Sweet Home: os pontos de vista salvos com nome).</p>
-        <div class="previa">${this._cfg?.image ? `<img src="${this._e(this._cfg.image)}" alt="">` : `<div class="semimg">Sem imagem ainda: as linhas aparecem sobre fundo escuro. Na etapa 2 você envia a imagem.</div>`}<canvas></canvas></div>
-        <p class="legenda"><i class="l1"></i>topo das paredes <i class="l2"></i>chão dos cômodos <i class="l3"></i>luzes</p>
-      </section>
-      <div class="colunas">
-        <section class="bloco"><h3>Cômodos</h3><ul>${sh.comodos.map((c) => `<li>${this._e(c.nome)}</li>`).join("")}</ul></section>
-        <section class="bloco"><h3>Luzes</h3><ul>${sh.luzes.map((l) => `<li>${l.origem === "cômodo" ? `<i class="sem">sem nome · </i>` : ""}${this._e(l.nome)}<small>${[l.lampadas > 1 ? `${l.lampadas} lâmpadas` : "", l.cores.length ? `${l.cores.length} cores` : ""].filter(Boolean).join(" · ")}</small></li>`).join("")}</ul></section>
-      </div>
-      <div class="acoes">
-        ${imp ? `<button class="bt" data-a="salvar">Salvar importação</button><button class="bt sec" data-a="descartar">Descartar</button>`
-              : `<span class="ok">Importado${this._cfg?.sh3d?.arquivo ? ` de ${this._e(this._cfg.sh3d.arquivo)}` : ""}.</span><label class="bt sec">Importar de novo<input type="file" accept=".sh3d" data-a="arquivo" hidden></label><button class="bt" data-a="passo" data-p="2">Avançar: imagens ›</button>`}
-      </div>`;
-    return `${nav}<section class="etapa"><h2>1. Importar do Sweet Home 3D</h2>${aviso}${corpo}</section>`;
+    const passo = Math.min(this._passo || 1, 3);
+    const aviso = this._msg ? `<p class="${this._msg.erro ? "erro" : "ok"}" role="status">${this._e(this._msg.texto)}</p>` : "";
+    const topo = this._avisosEditor() + aviso;
+    if (!this._pronto) return `${this._avisosEditor()}<section class="etapa ed-msg">${this._msg?.erro && !this._abrindo
+      ? `<p class="erro" role="alert">${this._e(this._msg.texto)}</p><p class="nota">Nada foi mudado na planta.</p><div class="acoes"><button class="bt" data-a="reabrir">Tentar de novo</button></div>`
+      : `<p class="nota" role="status">Abrindo o editor…</p>`}</section>`;
+    const faixas = topo ? `<div class="faixas">${topo}</div>` : "";
+    const c = passo === 2 ? this._etapa2() : passo === 3 ? this._etapaPlanta() : this._etapa1();
+    return faixas + (c.trimStart().startsWith('<div class="corpo') ? c : `<div class="ed-msg">${c}</div>`);
   }
 
-  async _importar(arquivo) {
-    this._msg = { texto: "Lendo o projeto…" };
+  // Etapa 1 (Projeto 3D): no centro, as paredes do projeto sobre a planta (conferir a câmera); no painel, os detalhes
+  _etapa1() {
+    const sh = this._sh(), novo = this._sh3d !== undefined;
+    const sec = (t, corpo, extra = "") => `<section class="sec"><h4>${t}${extra}</h4>${corpo}</section>`;
+    // primeira configuração (casa sem projeto e sem imagens): boas-vindas com a trilha dos 3 passos, como no protótipo
+    if (!sh && !this._urlBase()) return `<div class="corpo cheio"><div class="trab"><div class="centro1"><div class="onb">
+      <div class="onb-a">
+        <h1>Sua casa, acesa como ela é</h1>
+        <p>Traga o projeto do Sweet Home 3D: o Co-House encontra as luzes, os cômodos e a câmera dos seus renders.</p>
+        <label class="solta grande onb-solta"><input type="file" accept=".sh3d" data-a="arquivo" hidden><ha-icon icon="mdi:file-upload-outline"></ha-icon>
+          <strong>Solte aqui o arquivo .sh3d</strong><span>ou toque para escolher · é lido no navegador, só as posições vão para o HA</span></label>
+        <p class="onb-alt">Não usa o Sweet Home 3D? <button class="lnk" data-a="passo" data-p="2">Começar só com as imagens</button></p>
+      </div>
+      <ol class="onb-trilha" aria-label="Os 3 passos">${[["Projeto 3D", "luzes, cômodos e câmera"], ["Imagens", "o fundo da planta e uma imagem por luz acesa"], ["Planta", "confira os botões e salve"]]
+        .map(([t, d], i) => `<li${i ? "" : ' class="agora" aria-current="step"'}><i>${i + 1}</i><span><b>${t}</b><small>${d}</small></span></li>`).join("")}</ol>
+    </div></div></div></div>`;
+    if (!sh) return `<div class="corpo">
+      <div class="trab"><div class="centro1">
+        <label class="solta grande">
+          <input type="file" accept=".sh3d" data-a="arquivo" hidden>
+          <ha-icon icon="mdi:cube-outline"></ha-icon>
+          <strong>Escolha o projeto do Sweet Home 3D (.sh3d)</strong>
+          <span>ou arraste o arquivo para cá</span>
+        </label>
+        <button class="bt neu" data-a="passo" data-p="2">Pular: usar só imagens ›</button>
+      </div></div>
+      <div class="insp"><div class="itabs"><span class="itab on">Projeto</span></div><div class="irol">
+        ${sec("Para que serve", `<p class="nota">Com o projeto, os botões das luzes já entram no lugar, os cômodos ficam marcados e o robô encaixa na planta.</p>
+          <p class="nota">O arquivo é lido aqui no navegador. Para o Home Assistant vão só as posições das luzes, dos cômodos e das paredes, e a câmera dos seus renders.</p>`)}
+        ${sec("É opcional", `<p class="nota">Sem o projeto, a planta funciona só com as imagens. Os botões você posiciona à mão.</p>`)}
+      </div></div></div>`;
+    const cams = sh.cameras || [], camSel = sh.camera?.nome;
+    const imgs = this._cfgTrabalho().imagens || {};
+    const mascaraVelha = imgs.mascara_piso && ((imgs.mascara_versao || 1) < MASCARA_VERSAO || (imgs.mascara_folga ?? ROBO_ALTURA_PADRAO) !== this._folgaRobo());
+    const gerar = (rot) => `<label class="bt neu mini" style="white-space:nowrap"><ha-icon icon="mdi:file-upload-outline"></ha-icon>${rot}<input type="file" accept=".sh3d" data-a="gerar-cima" hidden></label>`;
+    const comodos = sh.comodos || [], luzes = (sh.luzes || []).filter((l) => l.origem !== "cômodo");
+    const kv = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+    return `<div class="corpo" style="--insp:${this._ladoW || 360}px">
+      <div class="trab">
+        <div class="palco-w"><div class="centro1">
+          <div class="previa">${this._urlBase() ? `<img src="${this._e(this._urlBase())}" alt="">` : `<div class="semimg">Sem imagem ainda: as linhas aparecem sobre fundo escuro.</div>`}<canvas></canvas></div>
+          <div class="cartao1">
+            <span class="ok"><ha-icon icon="mdi:check-circle"></ha-icon>${novo ? "Importação nova (vale ao salvar)" : "Projeto importado"}</span>
+            <b>${this._e(sh.arquivo || "Projeto do Sweet Home 3D")}</b>
+            <small>${comodos.length} cômodos · ${luzes.length} luzes${camSel ? ` · câmera "${this._e(camSel)}"` : ""}</small>
+            <div class="bts1">
+              <label class="bt neu"><ha-icon icon="mdi:file-replace-outline"></ha-icon>Importar outro projeto<input type="file" accept=".sh3d" data-a="arquivo" hidden></label>
+              ${novo ? `<button class="bt neu" data-a="desfazer-imp"><ha-icon icon="mdi:undo"></ha-icon>Desfazer a importação</button>` : ""}
+            </div>
+          </div>
+        </div></div>
+        <div class="status"><span>As linhas mostram o projeto pela câmera escolhida: se caírem em cima das paredes da imagem, está certo.</span>
+          <span class="leg"><span style="--c:rgb(255,70,70)">topo das paredes</span><span style="--c:rgb(0,220,255)">chão dos cômodos</span><span style="--c:rgb(255,210,80)">luzes</span></span></div>
+      </div>
+      <div class="insp"><div class="itabs"><span class="itab on">Projeto</span></div><div class="irol">
+        ${mascaraVelha ? `<div class="sec"><p class="erro" style="margin:0">${(imgs.mascara_versao || 1) < MASCARA_VERSAO ? "A máscara do piso foi gerada por uma versão antiga. Gere de novo para o verde incluir o chão embaixo dos móveis suspensos (rack, bancadas)." : `A máscara do piso foi feita para um robô de ${this._e(String(imgs.mascara_folga ?? ROBO_ALTURA_PADRAO))} cm e o robô agora está com ${this._folgaRobo()} cm (altura + margem). Gere de novo.`}</p><div class="bts1">${gerar("Gerar de novo")}</div><small class="sub-t">Pede o arquivo .sh3d do projeto.</small></div>` : ""}
+        ${sec("Arquivo", `<dl class="kv">${kv("Nome", this._e(sh.arquivo || "—"))}${sh.tamanho ? kv("Tamanho", coFmtMB(sh.tamanho)) : ""}${kv("Cômodos", comodos.length)}${kv("Luzes", luzes.length)}${Array.isArray(sh.moveis) ? kv("Móveis", sh.moveis.length) : ""}</dl>`)}
+        ${sec("Câmera dos renders", `<select class="larga" data-a="camera" aria-label="Câmera dos renders">${[["Pontos de vista salvos no projeto", cams.filter((c) => c.tipo === "storedCamera")],
+          ["Posição atual da câmera (não salva)", cams.filter((c) => c.tipo !== "storedCamera")]].filter(([, l]) => l.length).map(([g, l]) =>
+          `<optgroup label="${g}">${l.map((c) => `<option ${c.nome === camSel ? "selected" : ""}>${this._e(c.nome)}</option>`).join("")}</optgroup>`).join("")}</select>
+          <p class="dica">Tem de ser a mesma câmera usada para gerar as imagens.</p>`)}
+        ${sec("Vista de cima", `${this._gerandoCima ? `<p class="nota" role="status">Gerando a vista de cima e a máscara do piso…</p>` : `<p class="dica">Usada pelo robô e pela máscara do piso. É gerada sozinha a cada importação.</p>`}
+          ${mascaraVelha ? "" : `<div class="bts1">${gerar("Gerar de novo")}</div><small class="sub-t">Pede o arquivo .sh3d do projeto.</small>`}`, imgs.cima ? ` <span class="tag ok">gerada</span>` : "")}
+        <details class="sec"><summary>Luzes do projeto (${luzes.length})</summary><ul class="lista-col">${luzes.map((l) => `<li>${this._e(l.nome)}<small>${[l.lampadas > 1 ? `${l.lampadas} lâmpadas` : "", l.cores.length ? `${l.cores.length} cores` : ""].filter(Boolean).join(" · ")}</small></li>`).join("")}</ul></details>
+        <div class="sec"><button class="bt pri larga" data-a="passo" data-p="2">Avançar: imagens ›</button></div>
+      </div></div>
+    </div>`;
+  }
+
+  // Importar: vai para o rascunho e já gera a vista de cima e a máscara do piso (no rascunho também)
+  async _importar(arquivo, confirmado = false) {
+    if (!/\.sh3d$/i.test(arquivo.name || "")) { this._msg = { erro: true, texto: "Escolha o projeto do Sweet Home 3D (arquivo .sh3d)." }; this._render(); return; }
+    const MB = arquivo.size / 1048576;
+    if (MB > 200 && !confirmado) { // o arquivo inteiro vai para a memória do navegador
+      this._perguntar({ titulo: "Projeto grande", texto: `O projeto tem ${Math.round(MB)} MB. Ler pode demorar e, no celular, faltar memória. No computador costuma funcionar.`,
+        botoes: [["ler", "Ler mesmo assim", ""], ["cancelar", "Cancelar", "sec"]], acao: () => this._importar(arquivo, true) });
+      return;
+    }
+    this._msg = { texto: MB > 50 ? `Lendo o projeto (${Math.round(MB)} MB): pode levar um pouco…` : "Lendo o projeto…" };
     this._render();
     try {
-      const dados = await CoHouseSh3d.ler(await arquivo.arrayBuffer());
+      const buf = await arquivo.arrayBuffer();
+      const dados = await CoHouseSh3d.ler(buf);
       // sugestão: a câmera salva com "HA" no nome; senão uma com "render"; senão a última salva
       const salvas = dados.cameras.filter((c) => c.tipo === "storedCamera");
       const pref = salvas.find((c) => /\bha\b/i.test(c.nome)) || salvas.find((c) => /render/i.test(c.nome)) || salvas[salvas.length - 1] || dados.cameras[0];
-      this._imp = { dados, camera: pref?.nome, arquivo: arquivo.name };
-      this._msg = null;
+      this._sh3d = { ...dados, camera: pref, arquivo: arquivo.name, tamanho: Number(arquivo.size) || undefined, importado_em: new Date().toISOString() };
+      this._shBuf = buf;
+      // sem câmera salva não dá para casar o projeto com os renders: importa o resto e explica
+      if (!pref) { this._msg = { erro: true, texto: "O projeto não tem nenhuma câmera (ponto de vista). No Sweet Home 3D, ajuste a vista 3D igual à dos renders, use 3D › Guardar ponto de vista e importe de novo." }; this._render(); return; }
+      const falta = [!dados.comodos?.length && "cômodos", !dados.luzes?.length && "luzes"].filter(Boolean);
+      this._msg = falta.length ? { erro: true, texto: `Importado, mas o projeto não tem ${falta.join(" nem ")}: ${falta.includes("luzes") ? "os botões você posiciona à mão." : "limpar por cômodo e as áreas do HA ficam sem os cômodos."}` } : null;
+      this._render();
+      await this._gerarCima(buf);
     } catch (e) {
-      this._msg = { erro: true, texto: e.message || String(e) };
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para ler o projeto. Ele pode estar incompleto: abra e salve de novo no Sweet Home 3D.") };
+      this._render();
     }
+  }
+
+  async _desfazerImportacao() {
+    const gerados = [this._gerados?.mascara_piso, ...Object.entries(this._esc || {}).filter(([, e]) => e.tipo === "cima").map(([k]) => k)]
+      .filter((n) => n && this._imgs?.some((i) => i.arquivo === n && i.origem === "rascunho"));
+    for (const n of gerados) await this._hass.connection.sendMessagePromise({ type: "co_house/imagem_apagar", casa: this._casa, sessao: this._sessao, arquivo: n }).catch(() => {});
+    this._sh3d = undefined; this._shBuf = null; this._gerados = null;
+    await this._carregarImagens();
+    this._msg = { texto: "Importação desfeita: vale o Sweet Home que estava salvo." };
     this._render();
   }
 
-  _camAtual() {
-    const sh = this._imp?.dados || this._cfg?.sh3d;
-    const nome = this._imp ? this._imp.camera : sh?.camera?.nome;
-    return sh?.cameras?.find((c) => c.nome === nome) || sh?.camera;
+  async _enviarArquivo(nome, corpo) {
+    const r = await this._hass.fetchWithAuth(`/api/co_house/imagem?casa=${encodeURIComponent(this._casa)}&sessao=${this._sessao}&nome=${encodeURIComponent(nome)}`,
+      { method: "POST", body: corpo, headers: { "Content-Type": "application/octet-stream" } });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 409) this._protocoloVelho = true;
+    if (!r.ok || !j.ok) throw new Error(j.mensagem || `não deu para enviar (${r.status})`);
+    return j.arquivo || nome;
+  }
+
+  // Vista de cima (planta do robô) e máscara do piso: geradas do .sh3d com a câmera do rascunho, enviadas para o rascunho
+  // folga do robô para a máscara: altura + margem (do robô do rascunho; sem robô, o padrão)
+  _folgaRobo() {
+    const r = this._rb || this._cfgTrabalho?.()?.robo || {};
+    const alt = Number.isFinite(+r.altura_cm) && +r.altura_cm > 0 ? +r.altura_cm : ROBO_ALTURA_PADRAO;
+    const mar = Number.isFinite(+r.margem_cm) && +r.margem_cm >= 0 ? +r.margem_cm : ROBO_MARGEM_PADRAO;
+    return Math.round((alt + mar) * 10) / 10;
+  }
+
+  async _gerarCima(buf) {
+    const NOME = "Render_Robo vista de cima.jpg", NOME_M = "Mascara_Piso.png";
+    const aviso = this._msg?.erro ? `${this._msg.texto} ` : ""; // aviso da importação (ex.: sem cômodos) continua à vista
+    this._gerandoCima = true;
+    this._render();
+    try {
+      const sh = this._sh(), cam = sh?.camera;
+      if (!cam) throw new Error("Falta a câmera do projeto: importe um .sh3d com um ponto de vista salvo.");
+      // giro igual ao do card: direção do eixo X da casa na imagem do render, arredondada para 90°
+      const pr = CoHouseSh3d.projetor(cam, 1600, 800), c0 = sh.comodos?.[0]?.pontos?.[0] || [0, 0];
+      const a = pr(c0[0], c0[1], 0), b = pr(c0[0] + 100, c0[1], 0);
+      const k = ((Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 2)) % 4) + 4) % 4;
+      const itens = CoHouseSh3d.zip(buf), arquivos = {};
+      for (const [n, ler] of Object.entries(itens)) if (!n.endsWith("/")) arquivos[n] = await ler();
+      const { gerarVistaCima, gerarMascaraPiso } = await import(`/co_house/static/co-house-cima.js?v=${this._versao || ""}`);
+      const r = await gerarVistaCima(arquivos, { k, pxcm: 2 });
+      const nome = await this._enviarArquivo(NOME, r.blob);
+      // máscara do piso (0.13.0): vista pela câmera do render; o card não desenha nada por cima das paredes
+      let avisoMascara = "";
+      try {
+        const wh = (await this._medirBase()) || [2560, 1280];
+        const folga = this._folgaRobo();
+        const m = await gerarMascaraPiso(arquivos, { cam, W: wh[0], H: wh[1], escala: 0.5, folga });
+        this._gerados = { mascara_piso: await this._enviarArquivo(NOME_M, m.blob), mascara_versao: MASCARA_VERSAO, mascara_folga: folga };
+      } catch (e) { avisoMascara = ` A máscara do piso não saiu: ${this._erroTexto(e, "tente \"Gerar de novo\".")}`; }
+      await this._carregarImagens();
+      if (this._esc) { // a foto nova é a vista de cima (só uma)
+        Object.values(this._esc).forEach((x) => { if (x.tipo === "cima") x.tipo = "nao"; });
+        this._esc[nome] = { tipo: "cima" };
+      }
+      this._msg = { erro: !!aviso, texto: `${aviso}Vista de cima pronta (${r.largura} × ${r.altura}, ${r.pecas} móveis) e máscara do piso para o 3D${avisoMascara}. Tudo vale ao salvar.` };
+    } catch (e) {
+      this._msg = { erro: true, texto: `A importação vale, mas a vista de cima não saiu: ${this._erroTexto(e, "tente \"Gerar de novo\".")}` };
+    }
+    this._gerandoCima = false;
+    this._render();
+  }
+
+  _camAtual() { return this._sh()?.camera; }
+
+  // Imagem: endereço da do rascunho (se houver) ou da publicada
+  _urlImg(nome) {
+    const im = (this._imgs || []).find((i) => i.arquivo === nome);
+    return im?.url || this._pastaImagens() + encodeURIComponent(nome);
+  }
+
+  _baseArq() { return this._cfgTrabalho().imagens?.base || ""; }
+
+  _urlBase() { const b = this._baseArq(); return b ? this._urlImg(b) : this._cfg?.image || ""; }
+
+  // Tamanho da planta apagada do rascunho (para posições, máscara e robô)
+  _medirBase() {
+    const url = this._urlBase();
+    if (!url) return Promise.resolve(this._baseWH || null);
+    if (this._baseWH && this._baseDe === url) return Promise.resolve(this._baseWH);
+    return new Promise((ok) => {
+      const im = new Image();
+      im.onload = () => { this._baseDe = url; this._baseWH = [im.naturalWidth, im.naturalHeight]; ok(this._baseWH); };
+      im.onerror = () => ok(this._baseWH || null);
+      im.src = url;
+    });
   }
 
   _desenharPrevia() {
     const caixa = this.shadowRoot.querySelector(".previa");
     if (!caixa) return;
-    const img = caixa.querySelector("img"), cv = caixa.querySelector("canvas"), sh = this._imp?.dados || this._cfg?.sh3d, cam = this._camAtual();
+    const img = caixa.querySelector("img"), cv = caixa.querySelector("canvas"), sh = this._sh(), cam = this._camAtual();
     const desenhar = () => {
       const W = img?.naturalWidth || 2560, H = img?.naturalHeight || 1280;
       cv.width = W; cv.height = H;
@@ -537,7 +1220,15 @@ class CoHousePanel extends HTMLElement {
       g.fillStyle = "rgba(255, 210, 80, .95)";
       sh.luzes.forEach((l) => l.pontos.forEach(([x, y, z]) => { const [u, v] = p(x, y, z); g.beginPath(); g.arc(u, v, lw * 2.2, 0, 7); g.fill(); }));
       g.fillStyle = "#fff"; g.font = `600 ${Math.round(W / 85)}px system-ui`; g.textAlign = "center"; g.shadowColor = "#000"; g.shadowBlur = 4;
-      sh.comodos.forEach((c) => { const cx = c.pontos.reduce((a, q) => a + q[0], 0) / c.pontos.length, cy = c.pontos.reduce((a, q) => a + q[1], 0) / c.pontos.length; const [u, v] = p(cx, cy, 0); g.fillText(c.nome, u, v); });
+      // nomes no centro do cômodo (pela área, como no card); se encostam em outro, descem ou sobem meia linha
+      const fs = Math.round(W / 85), postos = [];
+      sh.comodos.forEach((c) => {
+        const [cx, cy] = coCentroPoligono(c.pontos), [u, v] = p(cx, cy, 0), w = g.measureText(c.nome).width;
+        const caixa = (dy) => ({ l: u - w / 2 - 4, r: u + w / 2 + 4, t: v + dy - fs, b: v + dy + fs * 0.3 });
+        const bate = (q) => postos.some((o) => q.l < o.r && o.l < q.r && q.t < o.b && o.t < q.b);
+        const dy = [0, 0.7, -0.7, 1.4, -1.4].map((k) => k * fs * 1.3).find((d) => !bate(caixa(d))) ?? 0;
+        postos.push(caixa(dy)); g.fillText(c.nome, u, v + dy);
+      });
     };
     if (img && !img.complete) img.addEventListener("load", desenhar, { once: true }); else desenhar();
   }
@@ -555,15 +1246,16 @@ class CoHousePanel extends HTMLElement {
   _sugerir(arquivo, luzes) {
     const p = this._palavras(arquivo);
     const tem = (w) => p.includes(w);
+    if ((tem("vista") && tem("cima")) || (tem("robo") && tem("cima"))) return { tipo: "cima" }; // foto de cima da planta do robô
     if (tem("transparent") || tem("transparente")) return { tipo: "nao" };
     const CORES = ["amarela", "neutra", "branca", "quente", "fria"];
     const cor = CORES.find(tem);
-    const mapa = tem("mapa");
+    const mapa = false; // 13/12/2026: imagem RGB só pela marca na aba Imagens (o nome não decide)
     const resto = p.filter((w) => w !== "mapa" && !CORES.includes(w));
     // 1º luzes com nome no Sweet Home; 2º cômodos (lâmpadas sem nome agrupadas pelo cômodo); senão o nome do arquivo
     let melhor = null, nota = 0;
     const candidatos = [...luzes.filter((l) => l.origem !== "cômodo").map((l) => [l.nome, 0]),
-      ...(this._cfg?.sh3d?.comodos || []).map((c) => [c.nome, -60])];
+      ...(this._sh()?.comodos || []).map((c) => [c.nome, -60])];
     for (const [nome, peso] of candidatos) {
       const L = this._palavras(nome);
       if (!L.length) continue;
@@ -572,8 +1264,8 @@ class CoHousePanel extends HTMLElement {
       if (n > nota) { nota = n; melhor = nome; }
     }
     if (!melhor && (tem("planta") || tem("apagada") || tem("escura") || tem("base"))) return { tipo: "base" };
-    const tipo = mapa ? "mapa" : cor ? "cor" : "acesa";
-    const corNome = cor ? cor.charAt(0).toUpperCase() + cor.slice(1) : "";
+    const tipo = mapa ? "mapa" : "acesa";
+    const corNome = ""; // 13/12/2026: a cor de uma foto não sai do nome do arquivo (vem das opções do seletor)
     return { tipo, luz: melhor || this._nomeDoArquivo(arquivo, true), cor: corNome };
   }
 
@@ -584,28 +1276,74 @@ class CoHousePanel extends HTMLElement {
     return n.trim();
   }
 
+  // Imagens publicadas + as do rascunho desta sessão (cada uma com endereço e miniatura, quando pronta)
   async _carregarImagens() {
     try {
-      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/imagens", casa: this._casa });
-      this._imgUrl = r.url;
-      this._imgs = r.imagens || [];
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/imagens", casa: this._casa, sessao: this._sessao });
+      // imagens que o editor gera para o 3D (máscara do piso) não aparecem nas listas
+      const tecnicas = new Set([this._cfg?.imagens?.mascara_piso, this._gerados?.mascara_piso, "Mascara_Piso.png"].filter(Boolean));
+      this._imgs = (r.imagens || []).filter((im) => !tecnicas.has(im.arquivo));
+      this._agendarMiniaturas(r.miniaturas);
     } catch (e) {
-      this._imgs = [];
-      this._msg = { erro: true, texto: e?.message || "Não deu para listar as imagens." };
+      // sem a lista não dá para saber o que existe: não mexe nas escolhas (senão um Salvar tiraria as imagens da planta)
+      if (!this._imgs) throw new Error(this._erroTexto(e, "Não deu para listar as imagens da casa."));
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para atualizar a lista de imagens.") };
+      this._render();
+      return;
     }
-    // escolhas: as salvas, mais sugestão para as imagens novas
+    // imagens da planta salva que não estão mais na pasta: avisa (ao salvar, os botões ficam sem elas)
     const salvo = this._cfg?.imagens || {};
-    const ja = Object.fromEntries((salvo.itens || []).map((i) => [i.arquivo, i]));
-    const luzes = this._cfg?.sh3d?.luzes || [];
+    const tem = new Set(this._imgs.map((i) => i.arquivo));
+    this._imgsSumidas = [...new Set([salvo.base, salvo.cima, ...(Array.isArray(salvo.itens) ? salvo.itens : []).filter((i) => i?.tipo !== "nao").map((i) => i?.arquivo)])]
+      .filter((n) => typeof n === "string" && n && !tem.has(n) && !(this._apagar || []).includes(n));
+    // escolhas: as salvas, mais sugestão para as imagens novas
+    const ja = Object.fromEntries((Array.isArray(salvo.itens) ? salvo.itens : []).filter((i) => i?.arquivo).map((i) => [i.arquivo, i]));
+    const luzes = this._sh()?.luzes || [];
     this._esc = this._esc || {};
     for (const im of this._imgs) {
       if (this._esc[im.arquivo]) continue;
       if (salvo.base === im.arquivo) this._esc[im.arquivo] = { tipo: "base" };
-      else if (ja[im.arquivo]) this._esc[im.arquivo] = { ...ja[im.arquivo] };
+      else if (salvo.cima === im.arquivo) this._esc[im.arquivo] = { tipo: "cima" };
+      else if (ja[im.arquivo]) { // foto de cima salva como luz (antes do tipo "vista de cima") e sem entidade: reclassifica
+        const j = ja[im.arquivo], semEnt = !this._cfg?.ligacoes?.luzes?.[j.luz]?.entity;
+        this._esc[im.arquivo] = semEnt && this._sugerir(im.arquivo, luzes).tipo === "cima" ? { tipo: "cima" } : { ...j };
+      }
       else this._esc[im.arquivo] = this._sugerir(im.arquivo, luzes);
     }
     for (const k of Object.keys(this._esc)) if (!this._imgs.some((i) => i.arquivo === k)) delete this._esc[k];
     this._render();
+  }
+
+  // Miniaturas sendo feitas pela integração: pergunta de novo e só troca as figuras (sem redesenhar a tela)
+  _agendarMiniaturas(estado) {
+    clearTimeout(this._miniT);
+    this._miniTentativas = estado === "gerando" ? (this._miniTentativas || 0) + 1 : 0;
+    this._miniPend = estado === "gerando" && this._miniTentativas <= 40;
+    if (!this._miniPend) return;
+    this._miniT = setTimeout(async () => {
+      if (this._modo !== "editar" || !this._imgs) return;
+      try {
+        const r = await this._hass.connection.sendMessagePromise({ type: "co_house/imagens", casa: this._casa, sessao: this._sessao });
+        const por = Object.fromEntries((r.imagens || []).map((i) => [i.arquivo, i]));
+        for (const im of this._imgs) {
+          const n = por[im.arquivo];
+          if (n?.miniatura && n.impressao === im.impressao && !im.miniatura) {
+            im.miniatura = n.miniatura;
+            this.shadowRoot.querySelectorAll("img[data-arq]").forEach((el) => { if (el.dataset.arq === im.arquivo) el.src = n.miniatura; });
+          }
+        }
+        this._agendarMiniaturas(r.miniaturas);
+      } catch (e) { /* sem miniatura: fica a imagem inteira */ }
+    }, 3000);
+  }
+
+  // Imagens que contam no rascunho (as marcadas para apagar ficam de fora)
+  _imgsVivas() { return (this._imgs || []).filter((i) => !(this._apagar || []).includes(i.arquivo)); }
+
+  // A imagem está na planta publicada? (apagar avisa)
+  _naPlantaSalva(nome) {
+    const im = this._cfg?.imagens || {};
+    return [im.base, im.cima, im.mascara_piso, this._cfg?.robo?.vista_cima].includes(nome) || (im.itens || []).some((i) => i.arquivo === nome && i.tipo !== "nao");
   }
 
   async _enviarImagens(arquivos) {
@@ -616,125 +1354,126 @@ class CoHousePanel extends HTMLElement {
       this._msg = { texto: `Enviando ${i + 1} de ${lista.length}: ${lista[i].name}…` };
       this._render();
       try {
-        const r = await this._hass.fetchWithAuth(`/api/co_house/imagem?casa=${encodeURIComponent(this._casa)}&nome=${encodeURIComponent(lista[i].name)}`,
-          { method: "POST", body: lista[i], headers: { "Content-Type": "application/octet-stream" } });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j.ok) falhas.push(`${lista[i].name}: ${j.mensagem || r.status}`);
-        else delete this._esc?.[j.arquivo]; // imagem trocada: sugere de novo
+        const nome = await this._enviarArquivo(lista[i].name, lista[i]);
+        // mesmo nome = nova versão do mesmo render (13/12/2026): fica onde estava (inclusive "sem uso"). Só arquivo novo
+        // recebe a sugestão pelo nome.
+        this._apagar = (this._apagar || []).filter((n) => n !== nome); // enviou de novo uma que ia apagar: fica a nova
       } catch (e) {
-        falhas.push(`${lista[i].name}: ${e.message || e}`);
+        falhas.push(`${lista[i].name}: ${this._erroTexto(e, "não foi enviada")}`);
       }
     }
-    this._msg = falhas.length ? { erro: true, texto: `Não foram: ${falhas.join(" · ")}` } : { texto: `${lista.length} ${lista.length === 1 ? "imagem enviada" : "imagens enviadas"}.` };
+    this._msg = falhas.length ? { erro: true, texto: `Não foram: ${falhas.join(" · ")}` } : { texto: `${lista.length} ${lista.length === 1 ? "imagem enviada" : "imagens enviadas"} para o rascunho (valem ao salvar).` };
     await this._carregarImagens();
   }
 
+  // Etapa 2 (13/12/2026, alternativa B): biblioteca de imagens. Enviar, procurar, ver onde cada uma é usada e apagar.
+  // A ligação imagem → luz fica só na luz (aba Planta › a luz › Imagens). Aqui só o que é da casa: o fundo da planta e
+  // a planta do robô (vista de cima).
   _etapa2() {
-    if (!this._imgs) { this._carregarImagens(); return `<p class="nota">Carregando as imagens…</p>`; }
-    const luzes = this._cfg?.sh3d?.luzes || [];
-    // sugestões de nome: luzes com nome e cômodos do Sweet Home, mais os nomes já usados (o campo aceita qualquer nome)
-    const nomes = [...new Set([...luzes.filter((l) => l.origem !== "cômodo").map((l) => l.nome), ...(this._cfg?.sh3d?.comodos || []).map((c) => c.nome),
-      ...Object.values(this._esc).filter((e) => e.luz).map((e) => e.luz)])];
-    const base = Object.entries(this._esc).find(([, e]) => e.tipo === "base")?.[0];
-    const usadas = Object.values(this._esc).filter((e) => e.tipo !== "nao" && e.tipo !== "base").length;
-    const nLuzes = new Set(Object.values(this._esc).filter((e) => ["acesa", "cor", "mapa"].includes(e.tipo)).map((e) => e.luz)).size;
-    const linha = (im) => {
-      const e = this._esc[im.arquivo] || { tipo: "nao" };
-      const url = `${this._imgUrl}${encodeURIComponent(im.arquivo)}?v=${im.mudou}`;
-      const k = this._e(im.arquivo);
-      return `<div class="img-l ${e.tipo === "nao" ? "mudo" : ""}">
-        <button class="img-ver" data-a="img-ver" data-k="${k}" title="Ver grande"><img src="${this._e(url)}" alt="${k}" loading="lazy"></button>
-        <div class="img-n"><b title="${k}">${this._e(this._nomeDoArquivo(im.arquivo))}</b><small title="${k}">${k} · ${(im.tamanho / 1e6).toFixed(1)} MB</small></div>
-        <select data-a="img-tipo" data-k="${k}" aria-label="O que é ${k}">
-          <option value="base" ${e.tipo === "base" ? "selected" : ""}>Planta apagada (fundo)</option>
-          <option value="acesa" ${e.tipo === "acesa" ? "selected" : ""}>Luz acesa</option>
-          <option value="cor" ${e.tipo === "cor" ? "selected" : ""}>Luz acesa numa cor</option>
-          <option value="mapa" ${e.tipo === "mapa" ? "selected" : ""}>Mapa de Led RGB</option>
-          <option value="nao" ${e.tipo === "nao" ? "selected" : ""}>Não usar</option>
-        </select>
-        ${["acesa", "cor", "mapa"].includes(e.tipo) ? `<label class="img-luz"><small class="so-cel">Luz</small><input list="co-nomes" data-a="img-luz" data-k="${k}" value="${this._e(e.luz || "")}"
-          placeholder="Nome da luz" aria-label="Luz de ${k}"></label>` : `<span class="vazio-c">—</span>`}
-        ${e.tipo === "cor" ? `<label class="img-luz"><small class="so-cel">Cor</small><input data-a="img-cor" data-k="${k}" value="${this._e(e.cor || "")}" placeholder="Ex.: Amarela" aria-label="Cor de ${k}"></label>` : `<span class="vazio-c">—</span>`}
-        <button class="x ${this._apagando === im.arquivo ? "sim" : ""}" data-a="img-apagar" data-k="${k}" title="Apagar a imagem">${this._apagando === im.arquivo ? "Apagar?" : "✕"}</button>
-      </div>`;
-    };
-    return `
-      <label class="solta">
-        <input type="file" accept=".png,.jpg,.jpeg,.webp" multiple data-a="imagens" hidden>
-        <strong>Envie as imagens renderizadas</strong>
-        <span>Escolha ou arraste várias de uma vez: a planta apagada e as acesas (mesma câmera e mesmo tamanho). Pelo nome do
-        arquivo eu sugiro a luz de cada uma ("Render_Luz Cozinha" → Luz Cozinha; "- Amarela" = cor; "- Mapa" = Led RGB).</span>
-      </label>
-      ${this._imgs.length ? `
-        <div class="resumo"><div><b>${this._imgs.length}</b> imagens</div><div><b>${usadas}</b> ligadas a luzes</div>
-          <div class="${base ? "" : "erro"}">${base ? "planta apagada: " + this._e(base) : "falta escolher a planta apagada"}</div>
-          <div><b>${nLuzes}</b> luzes</div></div>
-        <ol class="como"><li>Escolha qual imagem é a <b>planta apagada</b> (o fundo, com tudo apagado).</li>
-          <li>Em cada imagem acesa, confira o <b>nome da luz</b>: imagens com o mesmo nome viram <b>um botão só</b> (ex.: as três cores da sala).</li>
-          <li>O que não for usar, marque <b>Não usar</b>. Toque na miniatura para ver a imagem grande.</li></ol>
-        <datalist id="co-nomes">${nomes.map((n) => `<option value="${this._e(n)}"></option>`).join("")}</datalist>
-        <div class="img-lista">
-          <div class="img-cab" aria-hidden="true"><span>Imagem</span><span>Arquivo</span><span>O que é</span><span>Luz (nome do botão)</span><span>Cor</span><span></span></div>
-          ${this._gruposImagens(linha)}
-        </div>
-        <div class="acoes"><button class="bt" data-a="img-salvar" ${base ? "" : "disabled"}>Salvar imagens</button>
-          <button class="bt sec" data-a="img-avancar" ${base ? "" : "disabled"}>Salvar e avançar: planta ›</button>
-          <button class="bt sec" data-a="passo" data-p="1">‹ Voltar</button></div>` : `<p class="nota">Nenhuma imagem enviada ainda.</p>`}`;
+    if (!this._imgs) return `<p class="nota">Carregando as imagens…</p>`;
+    const vivas = this._imgsVivas();
+    const uso = this._usoDasImagens();
+    const tipoDe = (im) => (this._esc[im.arquivo] || { tipo: "nao" }).tipo;
+    const papel = (im) => { const t = tipoDe(im); return t === "base" ? "fundo" : t === "cima" ? "robo" : uso.get(im.arquivo) ? "luz" : "nao"; };
+    const rotulo = (im) => ({ fundo: "Fundo da planta", robo: "Planta do robô", nao: "Sem uso" })[papel(im)] || `Em: ${uso.get(im.arquivo).nome}`;
+    const buscaDe = (im) => { const u = uso.get(im.arquivo), e = this._esc[im.arquivo] || {};
+      return this._normBusca([this._nomeDoArquivo(im.arquivo), im.arquivo, rotulo(im), u?.nome, e.luz, ...(u?.entidades || []),
+        ...(u?.entidades || []).map((x) => this._hass?.states?.[x]?.attributes?.friendly_name)].filter(Boolean).join(" ")); };
+    const qImg = this._normBusca(this._buscaImg || "").split(/\s+/).filter(Boolean);
+    const acha = (im) => !qImg.length || qImg.every((w) => buscaDe(im).includes(w));
+    const filtros = [["todas", "Todas", () => true], ["uso", "Em uso", (im) => papel(im) !== "nao"], ["sem", "Sem uso", (im) => papel(im) === "nao"]];
+    const fAtual = filtros.find((f) => f[0] === this._imgFiltro) || filtros[0];
+    const ordem = { fundo: 0, robo: 1, luz: 2, nao: 3 };
+    const lista = vivas.filter((im) => fAtual[2](im) && acha(im))
+      .sort((a, b) => ordem[papel(a)] - ordem[papel(b)] || this._nomeDoArquivo(a.arquivo).localeCompare(this._nomeDoArquivo(b.arquivo), "pt-BR"));
+    const chips = filtros.map(([k, rot, f]) => `<button class="chipf${fAtual[0] === k ? " on" : ""}" data-a="img-filtro" data-v="${k}" aria-pressed="${fAtual[0] === k}">${rot} <small class="n">${vivas.filter((im) => f(im) && acha(im)).length}</small></button>`).join("");
+    const sel = lista.find((im) => im.arquivo === this._imgSel) || lista[0] || null;
+    const cartao = (im) => { const k = this._e(im.arquivo), on = sel?.arquivo === im.arquivo, p = papel(im);
+      return `<button class="bib-c${on ? " on" : ""}${p === "nao" ? " mudo" : ""}" data-a="img-sel" data-k="${k}" aria-pressed="${on}" data-busca="${this._e(buscaDe(im))}" title="${k}">
+        <img data-arq="${k}" src="${this._e(im.miniatura || im.url)}" alt="" loading="lazy">
+        <span class="bib-n"><b>${this._ehRgb(im.arquivo) ? `<span class="selo rgb">RGB</span> ` : ""}${this._e(this._nomeDoArquivo(im.arquivo))}</b><small class="${p}">${im.origem === "rascunho" ? `<span class="selo">${im.substitui ? "nova versão" : "nova"}</span> ` : ""}${this._e(rotulo(im))}</small></span></button>`; };
+    const base = vivas.find((im) => tipoDe(im) === "base");
+    const sec = (t, corpo) => `<section class="sec"><h4>${t}</h4>${corpo}</section>`;
+    const painel = sel ? (() => {
+      const k = this._e(sel.arquivo), p = papel(sel), u = uso.get(sel.arquivo), conf = this._apagando === sel.arquivo;
+      const urlBase = base?.url, rgbSel = this._ehRgb(sel.arquivo), sobre = this._verAcesa && urlBase && p === "luz" && rgbSel; // prévia sobre a planta: só ajuda na imagem RGB (fundo preto)
+      return `<div class="prev" style="position:relative">${sobre ? `<img src="${this._e(urlBase)}" alt=""><img data-arq="${k}" src="${this._e(sel.url)}" alt="${k}" style="position:absolute;inset:0;width:100%;mix-blend-mode:lighten">` : `<img data-arq="${k}" src="${this._e(sel.url)}" alt="${k}">`}</div>
+        <div class="sec"><dl class="kv"><dt>Arquivo</dt><dd title="${k}">${k}</dd><dt>Tamanho</dt><dd>${coFmtMB(sel.tamanho)}</dd></dl>
+          ${sel.origem === "rascunho" ? `<p class="dica">Imagem nova: fica no rascunho até você salvar.</p>` : ""}
+          ${p === "luz" && urlBase && rgbSel ? `<label class="chk"><input type="checkbox" data-a="ver-acesa" ${this._verAcesa ? "checked" : ""}> Ver acesa sobre a planta</label>` : ""}</div>
+        ${p === "fundo" || p === "robo" ? "" : `<div class="sec"><label class="chk"><input type="checkbox" data-a="img-rgb" data-k="${k}" ${this._ehRgb(sel.arquivo) ? "checked" : ""}> Imagem RGB</label>
+          <small class="sub-t">Marque quando a imagem for de uma lâmpada RGB: ela aparece na cor que a lâmpada estiver. No botão, é só escolher qual lâmpada ou grupo dá a cor.</small></div>`}
+        ${sec("Usada em", p === "luz" ? `<button class="bib-uso" data-a="img-ir" data-c="${this._e(u.chave)}"><ha-icon icon="mdi:lightbulb-outline"></ha-icon><span><b>${this._e(u.nome)}</b><small>Abrir a luz na aba Planta</small></span><ha-icon icon="mdi:chevron-right"></ha-icon></button>`
+          : p === "fundo" ? `<p class="nota">Fundo da planta: a casa com tudo apagado. As luzes acendem por cima dela.</p>`
+          : p === "robo" ? `<p class="nota">Planta do robô: a vista de cima que aparece ao tocar no robô.</p>`
+          : `<p class="nota">Nenhum lugar. Para usar numa luz, abra a luz na aba Planta e toque em <b>Adicionar imagem</b>.</p>`)}
+        <div class="sec"><div class="bts2">
+          ${p !== "fundo" ? `<button class="bt" data-a="img-papel" data-v="base" data-k="${k}"><ha-icon icon="mdi:floor-plan"></ha-icon>Usar como fundo</button>` : ""}
+          ${p !== "robo" && p !== "fundo" ? `<button class="bt" data-a="img-papel" data-v="cima" data-k="${k}"><ha-icon icon="mdi:robot-vacuum"></ha-icon>Usar como planta do robô</button>` : ""}
+          <button class="bt" data-a="img-ver" data-k="${k}"><ha-icon icon="mdi:magnify-plus-outline"></ha-icon>Ver grande</button>
+          <button class="bt${conf ? " sim" : ""}" data-a="img-apagar" data-k="${k}"><ha-icon icon="mdi:trash-can-outline"></ha-icon>${conf ? "Apagar?" : "Apagar"}</button></div>
+          ${p === "luz" ? `<small class="sub-t">Usar como fundo ou como planta do robô tira a imagem de ${this._e(u.nome)}.</small>` : ""}</div>`;
+    })() : `<div class="sec"><p class="nota">${vivas.length ? "Nenhuma imagem neste filtro." : "Nenhuma imagem ainda."}</p></div>`;
+    const nApagar = (this._apagar || []).length;
+    return `<div class="corpo imgs" style="--insp:${this._ladoW || 360}px">
+      <div class="trab solta-area"><div class="tabw">
+        <div class="tb">${vivas.length ? chips : ""}<span class="esp"></span>
+          ${vivas.length ? `<label class="campo busca-c"><ha-icon icon="mdi:magnify"></ha-icon><input class="busca-img" type="search" placeholder="Procurar imagem ou luz" aria-label="Procurar imagem" value="${this._e(this._buscaImg || "")}"></label>` : ""}
+          <label class="bt pri"><ha-icon icon="mdi:upload"></ha-icon>Enviar imagens<input type="file" accept=".png,.jpg,.jpeg,.webp" multiple data-a="imagens" hidden></label></div>
+        ${vivas.length && !base ? `<p class="aviso" role="alert">Falta o fundo da planta: escolha a imagem da casa com tudo apagado e toque em <b>Usar como fundo</b>.</p>` : ""}
+        ${this._imgsSumidas?.length ? `<p class="aviso" role="alert">${this._imgsSumidas.length === 1 ? "Uma imagem da planta salva não está" : `${this._imgsSumidas.length} imagens da planta salva não estão`} na pasta:
+          ${this._e(this._imgsSumidas.join(", "))}. Envie de novo com o mesmo nome. Se salvar sem ela${this._imgsSumidas.length === 1 ? "" : "s"}, os botões ficam sem essa${this._imgsSumidas.length === 1 ? "" : "s"} image${this._imgsSumidas.length === 1 ? "m" : "ns"}.</p>` : ""}
+        ${nApagar ? `<p class="aviso">${nApagar} ${nApagar === 1 ? "imagem será apagada" : "imagens serão apagadas"} ao salvar (${this._e(this._apagar.join(", "))}).
+          <button class="bt neu mini" data-a="img-restaurar">Não apagar</button></p>` : ""}
+        ${vivas.length ? `<p class="nota bib-dica">Imagens novas entram sozinhas nas luzes pelo nome do arquivo. Para mudar, abra a luz na aba Planta. Enviar um arquivo com o mesmo nome troca a imagem.</p>
+          <div class="bib">${lista.map(cartao).join("")}</div>
+          <p class="nota busca-img-vazia" role="status"${lista.length ? " hidden" : ""}>${qImg.length ? `Nenhuma imagem com “<b>${this._e(this._buscaImg)}</b>”${fAtual[0] !== "todas" ? ` em ${this._e(fAtual[1])}` : ""}. Procure pelo nome, pelo arquivo, pela luz ou pela entidade.` : "Nenhuma imagem neste filtro."}</p>`
+          : `<label class="solta grande"><input type="file" accept=".png,.jpg,.jpeg,.webp" multiple data-a="imagens" hidden><ha-icon icon="mdi:image-multiple-outline"></ha-icon>
+            <strong>Envie as imagens renderizadas</strong><span>A casa com tudo apagado e uma imagem por luz acesa, mesma câmera e mesmo tamanho. Ou arraste os arquivos para cá. Ficam no rascunho até você salvar.</span></label>`}
+      </div></div>
+      <div class="insp"><div class="itabs"><span class="itab on">Imagem</span></div><div class="irol">${painel}</div></div>
+    </div>`;
   }
 
-  // Lista da etapa 2 agrupada: planta apagada, uma caixa por luz (as imagens dela) e as não usadas
-  _gruposImagens(linha) {
-    let base = null;
-    const grupos = new Map(), nao = [];
-    for (const im of this._imgs) {
-      const e = this._esc[im.arquivo] || { tipo: "nao" };
-      if (e.tipo === "base") base = im;
-      else if (!["acesa", "cor", "mapa"].includes(e.tipo)) nao.push(im);
-      else {
-        const n = (e.luz || "").trim() || "(sem nome)";
-        if (!grupos.has(n)) grupos.set(n, []);
-        grupos.get(n).push(im);
-      }
+  // Onde cada imagem é usada: arquivo → { nome do botão, chave, entidades } (pelas luzes e botões da planta de trabalho)
+  _usoDasImagens() {
+    const m = new Map();
+    let lista = [];
+    try { lista = CoHouseGerar.planta(this._cfgTrabalho(), this._pastaImagens(), 2560, 1280, this._botoes || {}, { todas: true }).lista; } catch (e) { /* ainda carregando */ }
+    const porLuz = new Map();
+    for (const b of lista.filter((x) => x.luz && !x.oculto)) for (const n of this._grupoLuzes(b)) if (!porLuz.has(n)) porLuz.set(n, b);
+    for (const [arq, e] of Object.entries(this._esc || {})) {
+      if (!["acesa", "cor", "mapa"].includes(e.tipo)) continue;
+      const n = (e.luz || this._nomeDoArquivo(arq, true)).trim(), b = porLuz.get(n);
+      const ents = [...new Set([this._lig?.luzes?.[n]?.entity, b?.chave].filter((x) => x && !String(x).startsWith("luz:")))];
+      m.set(arq, { nome: b?.nome || this._lig?.luzes?.[n]?.botao || n, chave: b?.chave || "", entidades: ents });
     }
-    const caixa = (tit, sub, corpo, cls = "") => `<section class="img-g ${cls}"><h4>${tit}${sub ? ` <small>${sub}</small>` : ""}</h4>${corpo}</section>`;
-    let html = caixa("Planta apagada", "o fundo da planta, com tudo apagado",
-      base ? linha(base) : `<p class="erro img-falta">Falta escolher: em "O que é", marque <b>Planta apagada (fundo)</b> na imagem certa.</p>`, "base");
-    const ordem = [...grupos.entries()].sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
-    if (ordem.length) html += `<h3 class="img-sec">Luzes <small>${ordem.length} ${ordem.length === 1 ? "botão" : "botões"} na planta</small></h3>`;
-    for (const [n, ims] of ordem) {
-      const es = ims.map((im) => this._esc[im.arquivo]);
-      const cores = es.filter((e) => e.tipo === "cor").map((e) => e.cor || "?");
-      const info = [`${ims.length} ${ims.length === 1 ? "imagem" : "imagens"}`, cores.length ? `cores: ${cores.join(", ")}` : "",
-        es.some((e) => e.tipo === "mapa") ? "Led RGB" : ""].filter(Boolean).join(" · ");
-      html += caixa(`💡 ${this._e(n)}`, this._e(info), ims.map(linha).join(""));
-    }
-    if (nao.length) html += caixa("Não usadas", "ficam guardadas, mas fora da planta", nao.map(linha).join(""), "nao");
-    return html;
-  }
-
-  async _salvarImagens() {
-    const base = Object.entries(this._esc).find(([, e]) => e.tipo === "base")?.[0];
-    const itens = Object.entries(this._esc).filter(([, e]) => ["acesa", "cor", "mapa"].includes(e.tipo))
-      .map(([arquivo, e]) => ({ arquivo, tipo: e.tipo, luz: (e.luz || this._nomeDoArquivo(arquivo, true)).trim(), ...(e.tipo === "cor" ? { cor: e.cor || "" } : {}) }));
-    try {
-      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/salvar", casa: this._casa,
-        config: { ...this._cfg, imagens: { base, itens, salvo_em: new Date().toISOString() } } });
-      this._cfg = r.config;
-      this._msg = { texto: `Imagens salvas: planta apagada + ${itens.length} ligadas a luzes. A planta que aparece hoje só muda ao salvar a etapa 3.` };
-    } catch (e) {
-      this._msg = { erro: true, texto: e?.message || "Não deu para salvar." };
-    }
-    this._render();
+    return m;
   }
 
   /* ---------- etapa 3: planta (botões, entidades, medidores e quadros numa tela só) ---------- */
 
   // As luzes da planta: uma por nome nas imagens (escolhas da etapa 2, ainda não salvas também) + botões novos sem imagem
+  _nomeSel() {
+    const k = this._sel || "";
+    if (k === "robo") return "Robô"; if (k === "ex:saudacao") return "Saudação"; if (k === "ex:luzes") return "Luzes acesas";
+    if (k.startsWith("med:")) { const m = this._meds.find((x) => `med:${x.id}` === k); return m?.nome || coNome(this._hass.states[m?.sensor], "", "Indicador"); }
+    return this._gerado?.lista.find((b) => b.chave === k)?.nome || k;
+  }
+
+  // cômodo do botão (protótipo: coluna da direita em Itens): pela luz do Sweet Home com o mesmo nome
+  _comodoDe(b) {
+    const n = String(b.luz || b.nome || "").trim().toLowerCase(); if (!n) return "";
+    const l = (this._sh()?.luzes || []).find((x) => String(x.nome).trim().toLowerCase() === n);
+    return l?.comodo || "";
+  }
+
   _luzesDaPlanta() {
+    const vivas = new Set(this._imgsVivas().map((i) => i.arquivo));
     const itens = this._esc
-      ? Object.entries(this._esc).filter(([, e]) => ["acesa", "cor", "mapa"].includes(e.tipo))
+      ? Object.entries(this._esc).filter(([arq, e]) => ["acesa", "cor", "mapa"].includes(e.tipo) && (!this._imgs || vivas.has(arq)))
         .map(([arquivo, e]) => ({ arquivo, tipo: e.tipo, cor: e.cor, luz: (e.luz || this._nomeDoArquivo(arquivo, true)).trim() }))
-      : (this._cfg?.imagens?.itens || []);
+      : (this._cfg?.imagens?.itens || []).filter((i) => ["acesa", "cor", "mapa"].includes(i?.tipo));
     const m = new Map();
     for (const i of itens) {
       const l = m.get(i.luz) || { nome: i.luz, tipos: new Set(), cores: [], arquivos: [] };
@@ -746,6 +1485,8 @@ class CoHousePanel extends HTMLElement {
     for (const [nome, g] of Object.entries(this._lig?.luzes || this._cfg?.ligacoes?.luzes || {})) {
       if (g?.extra && !m.has(nome)) m.set(nome, { nome, tipos: new Set(), cores: [], arquivos: [], extra: true });
     }
+    const L = this._lig?.luzes || this._cfg?.ligacoes?.luzes || {};
+    for (const [nome, g] of Object.entries(L)) if (g?.botao && m.has(nome) && L[g.botao] && !m.has(g.botao)) m.set(g.botao, { nome: g.botao, tipos: new Set(), cores: [], arquivos: [] });
     return [...m.values()].map((l) => ({ ...l, tipo: l.tipos.has("mapa") ? "rgb" : l.tipos.has("cor") ? "cor" : "acesa" }));
   }
 
@@ -799,21 +1540,8 @@ class CoHousePanel extends HTMLElement {
       const ent = this._sugerirEntidade(l.nome, l.tipo === "rgb" ? ["light"] : ["switch", "light"]);
       lig.luzes[l.nome] = ent ? { entity: ent, origem: "sugestão" } : {};
     }
-    for (const c of this._cfg?.sh3d?.comodos || []) {
-      if (lig.comodos[c.nome] !== undefined) continue;
-      // área com as mesmas palavras; senão a que tiver mais da metade das palavras do cômodo ("Sala de Jantar" → "Sala de Estar/Jantar")
-      const pc = this._palavras(c.nome);
-      let a = null, nota = 0;
-      for (const x of this._areas) {
-        const pa = this._palavras(x.name);
-        const n = pc.filter((w) => pa.includes(w)).length / pc.length - (pa.length - pc.length) * 0.01;
-        if (n > nota) { nota = n; a = x; }
-      }
-      lig.comodos[c.nome] = a && nota >= 0.49 ? a.area_id : "";
-    }
     this._lig = lig;
     this._preparando = false;
-    this._render();
   }
 
   // Entidades do HA para a busca: nome, código, área (pela entidade ou pelo aparelho) e estado
@@ -829,7 +1557,7 @@ class CoHousePanel extends HTMLElement {
     this._ents = Object.entries(this._hass.states).map(([id, st]) => {
       const r = regDe[id] || {};
       const area = areaDe[r.area_id || devArea[r.device_id]] || "";
-      const nome = st.attributes?.friendly_name || id;
+      const nome = coNome(st, id);
       return { id, nome, area, dominio: id.split(".")[0], busca: this._palavras(`${nome} ${id.replace(/[._]/g, " ")} ${area}`).join(" ") };
     });
     this._indexando = false;
@@ -840,9 +1568,61 @@ class CoHousePanel extends HTMLElement {
   _campoBusca(attrs, v, rotulo, dominios) {
     const st = v ? this._hass.states[v] : null;
     return `<label class="lig-c"><span>${rotulo}</span>
-      <div class="pick"><input ${attrs} data-pick="${dominios.join(",")}" value="${this._e(v)}"
+      <div class="pick"><ha-icon class="pick-i" icon="mdi:${/data-c="color_entity"/.test(attrs) ? "palette-outline" : /data-c="power"/.test(attrs) ? "power-plug-outline" : /potencia/.test(dominios.join()) ? "flash" : dominios.includes("climate") ? "air-conditioner" : "toggle-switch-outline"}"></ha-icon><input ${attrs} data-pick="${dominios.join(",")}" value="${this._e(v)}"
         placeholder="Procure pelo nome ou área" class="${v && !st ? "ruim" : ""}" spellcheck="false" autocomplete="off"><div class="pick-l" hidden></div></div>
-      ${v && !st ? `<small class="erro">não existe no HA</small>` : st ? `<small>${this._e(st.attributes?.friendly_name || "")} · ${this._e(st.state)}${st.attributes?.unit_of_measurement ? ` ${this._e(st.attributes.unit_of_measurement)}` : ""}</small>` : ""}</label>`;
+      ${v && !st ? `<small class="erro">não existe no HA</small>` : st ? `<small>${this._e(st.attributes?.friendly_name || "")} · ${this._e(["unavailable", "unknown"].includes(st.state) ? this._estadoEnt(v) : st.state)}${st.attributes?.unit_of_measurement ? ` ${this._e(st.attributes.unit_of_measurement)}` : ""}</small>` : ""}</label>`;
+  }
+
+  // Estado de uma entidade em palavras: não existe no HA × indisponível × sem estado × desligado × ligado
+  _estadoEnt(eid) {
+    if (!eid || !String(eid).includes(".")) return "";
+    const st = this._hass.states[eid];
+    if (!st) return "não existe no HA";
+    if (st.state === "unavailable") return "indisponível";
+    if (st.state === "unknown") return "sem estado";
+    return st.state === "off" ? "desligado" : "ligado";
+  }
+
+  // Domínios que podem substituir a entidade de um item (o mesmo tipo de aparelho)
+  _domsDoItem(ic, eid) {
+    const dom = String(eid || "").split(".")[0];
+    if (ic?.kind === "climate" || dom === "climate") return ["climate"];
+    if (ic?.kind === "rgb") return ["light"];
+    return CO_LIGA.includes(dom) || !dom ? CO_LIGA : [dom];
+  }
+
+  // Luz com "Mapa de luz RGB" ligada a uma entidade que não muda de cor: devolve o problema (com os arquivos), ou ""
+  _mapaSemCor(luz) {
+    const l = this._luzesDaPlanta().find((x) => x.nome === luz), eid = this._lig?.luzes?.[luz]?.entity;
+    if (l?.tipo !== "rgb" || !eid || !this._hass.states[eid]) return "";
+    const erro = this._entCompativel(eid, ["light"], true);
+    return erro ? `A imagem RGB ${l.arquivos.filter((a) => this._esc?.[a]?.tipo === "mapa").join(", ")} usa ${eid}, que não dá cor: a planta mostra branco. Abra o botão e, em "Controle RGB", escolha a lâmpada ou o grupo que dá a cor. Se a imagem não for RGB, desmarque "Imagem RGB" na aba Imagens.` : "";
+  }
+
+  // A entidade nova serve para o item? (existe, é do mesmo tipo, e o Led/RGB aceita cor). Devolve o problema, ou "".
+  _entCompativel(novo, doms, rgb) {
+    const st = this._hass.states[novo];
+    if (!st) return `${novo} não existe no Home Assistant.`;
+    if (!doms.includes(novo.split(".")[0])) return `Este item aceita ${doms.join(", ")}; ${novo} é de outro tipo.`;
+    const modos = st.attributes?.supported_color_modes || [];
+    if (rgb && modos.length && !modos.some((m) => ["rgb", "rgbw", "rgbww", "hs", "xy"].includes(m))) return `${novo} não muda de cor: escolha uma luz RGB.`;
+    return "";
+  }
+
+  // Troca a entidade de um botão da planta anterior (chave = entidade): lugar, jeito, ícone e aparência vão junto
+  _trocarEntidadeItem(velho, novo) {
+    if (!novo || novo === velho) return "";
+    const ic = this._icons.find((i) => i.entity === velho);
+    if (!ic) return "Item não encontrado.";
+    const erro = this._entCompativel(novo, this._domsDoItem(ic, velho), ic.kind === "rgb");
+    if (erro) return erro;
+    if (this._icons.some((i) => i !== ic && i.entity === novo) || Object.values(this._lig.luzes).some((g) => g.entity === novo) || this._botoes[novo])
+      return `${novo} já está em outro botão da planta.`;
+    const troca = (e) => (e === velho ? novo : e);
+    this._icons = this._icons.map((i) => i !== ic ? i : { ...i, entity: novo, ...(i.hold ? { hold: troca(i.hold) } : {}), ...(Array.isArray(i.hold_fallback) ? { hold_fallback: i.hold_fallback.map(troca) } : {}) });
+    if (this._botoes[velho]) { this._botoes[novo] = this._botoes[velho]; delete this._botoes[velho]; }
+    if (this._sel === velho) this._sel = novo;
+    return "";
   }
 
   _campoEnt(luz, chave, rotulo, dominios) {
@@ -913,37 +1693,65 @@ class CoHousePanel extends HTMLElement {
       const energia = resto.opcoes?.energia ?? !!resto.power;
       if (paraSalvar) { if (!cor) delete resto.color_entity; if (!energia) delete resto.power; }
       resto.opcoes = { ...(resto.opcoes || {}), cor, energia };
-      if (resto.entity || resto.extra || !paraSalvar) luzes[n] = resto;
+      if (resto.entity || resto.extra || resto.botao || !paraSalvar) luzes[n] = resto;
     }
     return luzes;
   }
 
-  // A configuração como ficaria com o que está na tela (imagens da etapa 2 + ligações + botões)
+  // A configuração como ficaria com o rascunho (todas as abas). paraSalvar: tira as entidades extras de opções desligadas.
   _cfgTrabalho(paraSalvar) {
     const esc = this._esc || {};
-    const itens = Object.entries(esc).filter(([, e]) => ["acesa", "cor", "mapa"].includes(e.tipo))
-      .map(([arquivo, e]) => ({ arquivo, tipo: e.tipo, luz: (e.luz || this._nomeDoArquivo(arquivo, true)).trim(), ...(e.tipo === "cor" ? { cor: e.cor || "" } : {}) }));
-    const base = Object.entries(esc).find(([, e]) => e.tipo === "base")?.[0] || this._cfg?.imagens?.base;
-    return { ...this._cfg, imagens: { ...(this._cfg?.imagens || {}), base, itens },
+    const vivas = this._imgs ? new Set(this._imgsVivas().map((i) => i.arquivo)) : null;
+    const vale = ([arq]) => !vivas || vivas.has(arq);
+    const ents = Object.entries(esc).filter(vale);
+    // "Não usar" também é gravado (13/12/2026): sem isso, ao reabrir, a imagem não aparecia na lista salva e o editor
+    // sugeria de novo pelo nome do arquivo, ou seja, a escolha anterior "voltava" (e o Excluir definitivamente desfazia).
+    const itens = ents.filter(([, e]) => ["acesa", "cor", "mapa", "nao"].includes(e.tipo))
+      .map(([arquivo, e]) => e.tipo === "nao" ? { arquivo, tipo: "nao", ...(e.luz ? { luz: String(e.luz).trim() } : {}), ...(e.rgb ? { rgb: true } : {}) }
+        : { arquivo, tipo: e.tipo, luz: (e.luz || this._nomeDoArquivo(arquivo, true)).trim(), ...(e.tipo === "cor" ? { cor: e.cor || "" } : {}), ...(e.rgb && e.tipo !== "mapa" ? { rgb: true } : {}) });
+    const salvo = this._cfg?.imagens || {};
+    const base = this._esc ? ents.find(([, e]) => e.tipo === "base")?.[0] : salvo.base;
+    const cima = this._esc ? ents.find(([, e]) => e.tipo === "cima")?.[0] : salvo.cima;
+    const { cima: _c, base: _b, ...outros } = salvo;
+    const sh3d = this._sh();
+    return { ...this._cfg, ...(sh3d ? { sh3d } : {}), imagens: { ...outros, ...(this._gerados || {}), ...(base ? { base } : {}), ...(cima ? { cima } : {}), itens },
       ligacoes: { ...(this._cfg?.ligacoes || {}), luzes: this._ligLimpa(paraSalvar), comodos: this._lig?.comodos || {} }, icons: this._icons || [] };
   }
 
   _iniciarTrabalho() {
     const cfg = this._cfg || {};
+    // configuração antiga ou incompleta: cada parte com o tipo certo (o que não dá para usar é ignorado, não trava o editor)
     const copia = (v) => JSON.parse(JSON.stringify(v));
-    this._botoes = this._botoes || copia(cfg.botoes || {});
-    this._icons = this._icons || copia(cfg.icons || []);
-    this._meds = this._meds || copia(cfg.medidores || []);
+    const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? copia(v) : {});
+    const lista = (v) => (Array.isArray(v) ? copia(v).filter((x) => x && typeof x === "object") : []);
+    this._botoes = this._botoes || obj(cfg.botoes);
+    this._icons = this._icons || lista(cfg.icons);
+    if (!this._meds) {
+      const ids = new Set();
+      this._meds = lista(cfg.medidores).map((m, i) => { // indicador sem número (ou repetido) ganha um: o painel seleciona por ele
+        if (m.id == null || ids.has(String(m.id))) m.id = Date.now() + i;
+        ids.add(String(m.id));
+        return { x: 50, y: 50, ...m, x: Number.isFinite(Number(m.x)) ? Number(m.x) : 50, y: Number.isFinite(Number(m.y)) ? Number(m.y) : 50 };
+      });
+    }
+    if (this._rb === undefined) {
+      const r = cfg.robo && typeof cfg.robo === "object" && typeof cfg.robo.entidade === "string" && cfg.robo.entidade ? copia(cfg.robo) : null;
+      this._rb = r ? { ...r, calib: Array.isArray(r.calib) && r.calib.length ? r.calib : this._rbPadraoCalib(), areas: lista(r.areas),
+        x: Number.isFinite(Number(r.x)) ? Number(r.x) : 50, y: Number.isFinite(Number(r.y)) ? Number(r.y) : 50 } : null;
+    }
     if (!this._extras) {
-      const def = (k, x, y) => ({ x: cfg[k]?.x ?? x, y: cfg[k]?.y ?? y, escala: Number(cfg[k]?.escala) || 1 });
+      const num = (v, p) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : p);
+      const def = (k, x, y) => ({ x: num(cfg[k]?.x, x), y: num(cfg[k]?.y, y), escala: Number(cfg[k]?.escala) || 1 });
       this._extras = {
-        saudacao: { mostrar: cfg.mostrar_saudacao !== false, ...def("saudacao_pos", cfg.greeting_left ?? 14.5, cfg.greeting_top ?? 14), op: { ...(cfg.saudacao_opcoes || {}) } },
-        luzes: { mostrar: cfg.mostrar_luzes !== false, ...def("luzes_pos", 50, 92), op: { ...(cfg.luzes_opcoes || {}) } },
+        saudacao: { mostrar: cfg.mostrar_saudacao !== false, ...def("saudacao_pos", cfg.greeting_left ?? 14.5, cfg.greeting_top ?? 14), op: obj(cfg.saudacao_opcoes) },
+        luzes: { mostrar: cfg.mostrar_luzes !== false, ...def("luzes_pos", 50, 92), op: obj(cfg.luzes_opcoes) },
+        celular: { virar: cfg.portrait_warning === true }, // olhinho › No celular (13/12/2026; preencher a tela virou padrão em 14/12)
+        visual: { resumo: ["livre", "ilha"].includes(cfg.resumo) ? cfg.resumo : "cantos" }, // padrão: cantos (o visual aprovado); "livre" = posição livre de antes
       };
     }
     if (this._ladoW === undefined) {
-      let w = 400;
-      try { w = Number(localStorage.getItem("co_house_lado_w")) || 400; } catch (e) { /* sem armazenamento: padrão */ }
+      let w = 360;
+      try { w = Number(localStorage.getItem("co_house_lado_w")) || 360; } catch (e) { /* sem armazenamento: padrão */ }
       this._ladoW = Math.min(760, Math.max(320, w));
     }
   }
@@ -951,10 +1759,12 @@ class CoHousePanel extends HTMLElement {
   // Sem Sweet Home: o botão vai para a parte que clareia na imagem acesa (comparada com a planta apagada)
   async _autoPosicionar(lista) {
     this._autoPos = this._autoPos || {};
-    this._autoTentou = this._autoTentou || new Set();
-    const faltam = lista.filter((b) => b.origem === "fileira (arraste)" && b.luz && !this._autoTentou.has(b.luz));
+    const tentou = (this._autoTentou = this._autoTentou || new Set());
+    const faltam = lista.filter((b) => b.origem === "fileira (arraste)" && b.luz && !tentou.has(b.luz));
     if (!faltam.length || this._autoRodando) return;
-    this._autoRodando = true;
+    // a rodada vale só para o rascunho em que começou: reabrir/descartar no meio (ela espera as imagens) a encerra
+    this._autoRodando = tentou;
+    const valendo = () => this._autoTentou === tentou;
     const W = 320, H = 160;
     const ler = (arq) => new Promise((ok) => {
       const im = new Image();
@@ -964,15 +1774,17 @@ class CoHousePanel extends HTMLElement {
         try { ok(g.getImageData(0, 0, W, H).data); } catch (e) { ok(null); }
       };
       im.onerror = () => ok(null);
-      im.src = `${this._imgUrl}${encodeURIComponent(arq)}`;
+      im.src = this._urlImg(arq);
     });
-    const baseArq = Object.entries(this._esc || {}).find(([, e]) => e.tipo === "base")?.[0];
+    const baseArq = this._baseArq();
     const base = baseArq ? await ler(baseArq) : null;
     let achou = false;
     for (const b of faltam) {
-      this._autoTentou.add(b.luz);
+      if (!valendo()) break;
+      tentou.add(b.luz);
       const arq = Object.entries(this._esc || {}).find(([, e]) => ["acesa", "cor", "mapa"].includes(e.tipo) && (e.luz || "").trim() === b.luz)?.[0];
       const px = base && arq ? await ler(arq) : null;
+      if (!valendo()) break;
       if (!px) continue;
       const d = new Float32Array(W * H);
       let max = 0;
@@ -988,43 +1800,39 @@ class CoHousePanel extends HTMLElement {
       this._autoPos[b.luz] = [Math.round((sx / s / W) * 10000) / 100, Math.round((sy / s / H) * 10000) / 100];
       achou = true;
     }
-    this._autoRodando = false;
-    if (achou && this._passo === 3 && this._modo === "editar") this._render();
+    if (this._autoRodando === tentou) this._autoRodando = false;
+    if (valendo() && achou && this._passo === 3 && this._modo === "editar") this._render();
   }
 
   _etapaPlanta() {
     this._carregarSeletorIcones();
-    const cfg = this._cfg || {};
     const carregando = (t) => `<p class="nota">${t}</p>`;
-    if (!this._imgs) { this._carregarImagens(); return carregando("Carregando as imagens…"); }
-    const baseArq = Object.entries(this._esc || {}).find(([, e]) => e.tipo === "base")?.[0] || cfg.imagens?.base;
-    if (!baseArq) return carregando("Primeiro envie as imagens e escolha a planta apagada (etapa 2).");
-    if (!this._lig) { this._prepararEtapa3(); return carregando("Carregando as entidades…"); }
+    if (!this._imgs || !this._lig) return carregando("Carregando…");
+    const baseArq = this._baseArq();
+    if (!baseArq) return `<div class="corpo"><div class="trab"><div class="centro1">
+        <div class="solta grande" role="status" style="cursor:default"><ha-icon icon="mdi:floor-plan"></ha-icon>
+          <strong>A planta aparece aqui</strong><span>Falta a imagem da casa com as luzes apagadas (o fundo). Envie as imagens na aba Imagens e, na que tem tudo apagado, toque em Usar como fundo.</span></div>
+        <button class="bt" data-a="passo" data-p="2">Ir para Imagens</button>
+      </div></div></div>`;
     if (!this._ents) { this._indiceEntidades(); return carregando("Carregando as entidades…"); }
-    const base = this._pastaImagens() + baseArq;
+    const base = this._urlImg(baseArq);
     if (!this._baseWH || this._baseDe !== base) {
-      this._baseDe = base;
-      this._baseWH = null;
-      const im = new Image();
-      im.onload = () => { this._baseWH = [im.naturalWidth, im.naturalHeight]; this._render(); };
-      im.onerror = () => { this._baseWH = [2560, 1280]; this._render(); };
-      im.src = base;
+      this._medirBase().then((wh) => { if (!wh) { this._baseDe = base; this._baseWH = [2560, 1280]; } this._render(); });
       return carregando("Carregando a planta…");
     }
     this._iniciarTrabalho();
     const g = CoHouseGerar.planta(this._cfgTrabalho(), this._pastaImagens(), this._baseWH[0], this._baseWH[1], this._botoes, { todas: true, sugestoes: this._autoPos || {} });
     this._gerado = g;
-    g.lista.forEach((b) => { if (b.nome === b.chave) b.nome = this._hass.states[b.chave]?.attributes?.friendly_name || b.chave; }); // ar, sensor…: nome do HA
+    g.lista.forEach((b) => { if (b.nome === b.chave) b.nome = coNome(this._hass.states[b.chave], b.chave); }); // ar, sensor…: nome do HA
     this._autoPosicionar(g.lista);
     const vis = g.lista.filter((b) => !b.oculto);
-    const semEnt = g.lista.filter((b) => b.semEntidade && !b.oculto).length;
     const marca = (b) => {
-      const s = b.chave === this._sel ? " sel" : "", k = this._e(b.chave), nome = this._e(b.nome + (b.semEntidade ? " (falta a entidade)" : ""));
-      if (b.forma === "retangulo") return `<div class="ar ret${s}${b.semEntidade ? " sem" : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%" title="${nome}">
+      const s = b.chave === this._sel ? " sel" : "", k = this._e(b.chave), nome = this._e(b.nome + (b.semEntidade ? " (sem entidade)" : ""));
+      if (b.forma === "retangulo") return `<div class="ar ret${s}${b.semEntidade ? " sem" : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%" title="${nome}" tabindex="0" role="button" aria-label="Área ${nome}: Enter seleciona, setas movem">
         <span class="rot">${this._e(b.nome)}</span>${["a", "b", "c", "d"].map((c) => `<i class="h ${c}" data-canto="${c}"></i>`).join("")}</div>`;
-      if (b.forma === "circulo") return `<div class="ar circ${s}${b.semEntidade ? " sem" : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%" title="${nome}">
+      if (b.forma === "circulo") return `<div class="ar circ${s}${b.semEntidade ? " sem" : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%" title="${nome}" tabindex="0" role="button" aria-label="Área ${nome}: Enter seleciona, setas movem">
         <span class="rot">${this._e(b.nome)}</span><i class="h r" data-canto="r"></i></div>`;
-      return `<div class="mk${s}${b.aparencia !== "icone" ? " fantasma" : ""}${b.semEntidade ? (b.extra ? " novo" : " sem") : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%" title="${nome}" tabindex="0" role="button" aria-label="Botão ${nome}: arraste"></div>`;
+      return `<div class="mk${s}${this._piscando(b.chave) ? " pisca" : ""}${String(b.chave).startsWith("climate.") ? " clima" : ""}${b.aparencia !== "icone" ? " fantasma" : ""}${b.semEntidade ? (b.extra ? " novo" : " sem") : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%" title="${nome}" tabindex="0" role="button" aria-label="Botão ${nome}: Enter seleciona, setas movem">${b.aparencia === "icone" ? `<ha-icon icon="${this._e(b.icon || "mdi:lightbulb")}"></ha-icon>` : ""}</div>`;
     };
     const ex = this._extras;
     const agora = new Date();
@@ -1035,66 +1843,229 @@ class CoHousePanel extends HTMLElement {
       if (k === "saudacao") {
         corpo = this._corpoSaudacao(o);
       } else {
-        corpo = `<span class="linha-l">${[o.contador === false ? "" : "<b>💡 2 luzes acesas</b>",
-          o.botao === false ? "" : `<b>⏻ ${this._e(String(o.texto_botao || "").trim() || "Desligar todas")}</b>`].filter(Boolean).join("")}</span><small>aparece quando há luz acesa</small>`;
+        const lm = this._luzModos(o), tc = String(o.texto_contador || "").trim(), tb = String(o.texto_botao || "").trim();
+        corpo = `<span class="linha-l">${[o.contador === false ? "" : `<b>💡 2${lm.mc === "simbolo" ? "" : " " + this._e(lm.mc === "proprio" && tc ? tc : "luzes acesas")}</b>`,
+          o.botao === false ? "" : `<b>⏻${lm.mb === "simbolo" ? "" : " " + this._e(lm.mb === "proprio" && tb ? tb : "Desligar todas")}</b>`].filter(Boolean).join("")}</span><small>aparece quando há luz acesa</small>`;
       }
       if (!corpo.replace(/<[^>]*>/g, "").trim() || corpo === `<span class="linha-l"></span><small>aparece quando há luz acesa</small>`) corpo = `<small>(nada para mostrar)</small>`;
-      return `<div class="mk-ex${this._sel === `ex:${k}` ? " sel" : ""}${k === "saudacao" && o.fundo === false ? " sem-fundo" : ""}" data-extra="${k}" style="left:${x.x}%;top:${x.y}%;--e:${x.escala || 1}" title="Clique para editar; arraste para mover; o canto amarelo muda o tamanho">${corpo}<i class="h d" data-canto="esc"></i></div>`;
+      return `<div class="mk-ex${this._sel === `ex:${k}` ? " sel" : ""}${k === "saudacao" && o.fundo === false ? " sem-fundo" : ""}" data-extra="${k}" style="left:${x.x}%;top:${x.y}%;--e:${x.escala || 1}" title="Clique para editar; arraste para mover; o canto amarelo muda o tamanho" tabindex="0" role="button" aria-label="${k === "saudacao" ? "Saudação" : "Luzes acesas"}: Enter seleciona, setas movem">${corpo}<i class="h d" data-canto="esc"></i></div>`;
     };
     const kw = (m) => {
       const pv = this._previaIndicador(m);
-      return `<div class="kw${m.fundo ? " fundo" : ""}${this._sel === `med:${m.id}` ? " sel" : ""}${m.sensor ? "" : " sem"}${pv.estado ? " estado" : ""}${m.pulsar ? " pulsa" : ""}${pv.ativo ? "" : " inativo"}" data-med="${this._e(m.id)}" style="left:${m.x}%;top:${m.y}%;transform:translate(-50%,-50%)${m.angulo ? ` rotate(${m.angulo}deg)` : ""};--e:${m.escala || 1}" title="${this._e(m.nome || "Indicador")}${pv.ativo ? "" : " (agora escondido)"}: arraste; o canto amarelo muda o tamanho; a bolinha verde gira">${pv.emoji ? `<span class="emo">${this._e(pv.emoji)}</span>` : `<ha-icon icon="${this._e(pv.icone)}"></ha-icon>`}${pv.txt ? `<span>${this._e(pv.txt)}</span>` : ""}<i class="h d" data-canto="esc"></i><i class="h gira" data-canto="girar"></i></div>`;
+      return `<div class="kw${this._piscando(`med:${m.id}`) ? " pisca" : ""}${m.fundo ? " fundo" : ""}${this._sel === `med:${m.id}` ? " sel" : ""}${m.sensor ? "" : " sem"}${pv.estado ? " kw-estado" : ""}${m.pulsar ? " pulsa" : ""}${pv.ativo ? "" : " inativo"}" data-med="${this._e(m.id)}" style="left:${m.x}%;top:${m.y}%;transform:translate(-50%,-50%)${m.angulo ? ` rotate(${m.angulo}deg)` : ""};--e:${m.escala || 1}" title="${this._e(m.nome || "Indicador")}${pv.ativo ? "" : " (agora escondido)"}: arraste; o canto amarelo muda o tamanho; a bolinha verde gira" tabindex="0" role="button" aria-label="Indicador ${this._e(m.nome || this._hass.states[m.sensor]?.attributes?.friendly_name || m.sensor || "")}: Enter seleciona, setas movem">${pv.emoji ? `<span class="emo">${this._e(pv.emoji)}</span>` : `<ha-icon icon="${this._e(pv.icone)}"></ha-icon>`}${pv.txt ? `<span>${this._e(pv.txt)}</span>` : ""}<i class="h d" data-canto="esc"></i><i class="h gira" data-canto="girar"></i></div>`;
     };
-    const ocultos = g.lista.filter((b) => b.oculto);
-    const comodos = cfg.sh3d?.comodos || [];
-    return `<p class="nota">Os botões já vêm criados, um por luz das imagens (no lugar da lâmpada no Sweet Home, ou na parte que clareia na imagem).
-        Clique num botão para configurar tudo dele ao lado. Arraste para mover; o canto amarelo aumenta e diminui; Delete apaga o
-        selecionado (Ctrl+Z desfaz).</p>
-      <div class="barra"><button class="bt sec" data-a="novo-botao">+ Novo botão</button><button class="bt sec" data-a="novo-med">+ Novo indicador</button>
-        <button class="bt sec mudo-b" data-a="mais" aria-expanded="${this._mais ? "true" : "false"}">${this._mais ? "Menos opções" : "Mais opções"} (versões salvas${comodos.length ? ", cômodos ↔ áreas" : ""})</button>
-        <span class="esp"></span><button class="bt sec" data-a="desfazer" ${this._desf?.length ? "" : "disabled"} title="Desfazer (Ctrl+Z)">↶ Desfazer</button><button class="bt sec" data-a="refazer" ${this._ref?.length ? "" : "disabled"} title="Refazer (Ctrl+Y)">↷ Refazer</button></div>
-      <div class="grade4" style="--lado-w:${this._ladoW}px">
-        <div><div class="p4" style="aspect-ratio:${this._baseWH[0]} / ${this._baseWH[1]}">
-          <img src="${this._e(base)}" alt="">${vis.map(marca).join("")}${extra("saudacao")}${extra("luzes")}${this._meds.map(kw).join("")}</div>
-          <div class="leg"><span><i class="l-ic"></i>botão</span><span><i class="l-sem"></i>falta a entidade</span><span><i class="l-nv"></i>botão novo</span><span><i class="l-ar"></i>área (círculo / retângulo)</span><span>⚡ indicador (consumo, presença…)</span><span><i class="l-h"></i>aumentar / diminuir</span></div>
-          <div class="ops-pl"><label class="op"><input type="checkbox" data-a="ex-ver" data-x="saudacao" ${ex.saudacao.mostrar ? "checked" : ""}>Mostrar saudação (Bom dia, hora e data)</label>
-            <label class="op"><input type="checkbox" data-a="ex-ver" data-x="luzes" ${ex.luzes.mostrar ? "checked" : ""}>Mostrar luzes acesas e "Desligar todas"</label></div>
+    if (this._sel !== this._selVisto) { this._selVisto = this._sel; this._itemMenu = false; if (this._sel) this._inspFechado = false; } // escolher um item abre o painel
+    const z = this._zoomP || 1, [W, H] = this._baseWH, nb = vis.length, nm = this._meds.length;
+    const robo = this._sel === "robo" && this._rbAjustaBase;
+    const livre = (this._extras?.visual?.resumo || "cantos") === "livre"; // visual aprovado: saudação e luzes ficam nas bordas do card, não na planta
+    const leg = (c, b, t) => `<span style="--c:${c}${b ? `;--b:${b}` : ""}">${t}</span>`;
+    return `<div class="corpo${this._inspFechado ? " fechado" : ""}" style="--insp:${this._ladoW}px">
+      <div class="trab">
+        <div class="palco-w">
+          <div class="palco-rol"><div class="palco${livre ? "" : " com-faixa"}" style="--r:${W / H};--z:${z}">${livre ? "" : this._faixaPrevia()}
+            ${robo ? this._rbCimaHtml() + `<div hidden>` : ""}<div class="p4${this._marcando != null ? " marcando" : ""}${this._sel === "robo" && this._rb && !this._rbVerTodos ? " so-robo" : ""}" style="aspect-ratio:${W} / ${H}">
+              <img src="${this._e(base)}" alt="">${vis.map(marca).join("")}${livre ? extra("saudacao") + extra("luzes") : ""}${this._meds.filter((m) => livre || m.onde === "lugar").map(kw).join("")}${this._rbOculto() ? "" : this._rbHtml()}${this._rotulosHtml()}</div>${robo ? "</div>" : ""}
+          </div></div>
+          ${livre ? "" : this._faixaPrevia(true)}<div class="fl ferr">${this._menuAddHtml()}<span class="sep" style="margin:4px 2px"></span><button class="ib" data-a="menu-olho" title="Mostrar e esconder" aria-haspopup="menu" aria-expanded="${this._menuFl === "menu-olho"}"><ha-icon icon="mdi:eye-outline"></ha-icon></button><button class="ib" data-a="menu-leg" title="Legenda e atalhos" aria-haspopup="menu" aria-expanded="${this._menuFl === "menu-leg"}"><ha-icon icon="mdi:help-circle-outline"></ha-icon></button></div>
+          ${this._menuFl === "menu-olho" ? `<div class="menu menu-fl" role="menu" style="left:min(118px, calc(100cqw - 310px))"><div class="t">Mostrar na planta</div>${[["saudacao", "Saudação"], ["luzes", "Luzes acesas"]].filter(([k]) => ex[k]).map(([k, t]) => `<button class="mi" role="menuitemcheckbox" aria-checked="${!!ex[k].mostrar}" data-a="olho-ex" data-x="${k}"><ha-icon icon="mdi:${ex[k].mostrar ? "checkbox-marked" : "checkbox-blank-outline"}"></ha-icon><span><b>${t}</b></span></button>`).join("")}
+            ${this._rbCam() && this._sh()?.comodos?.length ? `<button class="mi" role="menuitemcheckbox" aria-checked="${!!this._rotulos}" data-a="olho-rot"><ha-icon icon="mdi:${this._rotulos ? "checkbox-marked" : "checkbox-blank-outline"}"></ha-icon><span><b>Rótulos dos cômodos</b><small>nomes do projeto · só nesta tela do editor</small></span></button>` : ""}
+            ${this._rb ? `<button class="mi" role="menuitemcheckbox" aria-checked="${!this._rbOculto()}" data-a="olho-robo"><ha-icon icon="mdi:${this._rbOculto() ? "checkbox-blank-outline" : "checkbox-marked"}"></ha-icon><span><b>Robô</b><small>na planta; a configuração fica guardada</small></span></button>` : ""}
+            ${ex.celular ? `<hr><div class="t">No celular</div>${[["virar", "Pedir para virar o celular", "em pé, mostra o desenho pedindo para deitar o telefone"]].map(([k, t, d]) => `<button class="mi" role="menuitemcheckbox" aria-checked="${!!ex.celular[k]}" data-a="olho-cel" data-x="${k}"><ha-icon icon="mdi:${ex.celular[k] ? "checkbox-marked" : "checkbox-blank-outline"}"></ha-icon><span><b>${t}</b><small>${d}</small></span></button>`).join("")}` : ""}
+            ${g.lista.some((b) => b.oculto) ? `<hr><button class="mi" data-a="ver-excl"><ha-icon icon="mdi:delete-restore"></ha-icon><span><b>Botões excluídos</b><small>${g.lista.filter((b) => b.oculto).length} guardados, caso queira recuperar</small></span></button>` : ""}</div>`
+          : this._menuFl === "menu-leg" ? `<div class="menu menu-fl" style="left:min(156px, calc(100cqw - 310px))"><div class="t">Legenda</div>${[["#03a9f4", "botão"], ["#009688", "ar-condicionado"], ["#2e7d32", "robô"], ["#e53935", "sem entidade"], ["#ffa600", "novo, ainda não salvo"], ["transparent", "invisível (contorno pontilhado)"]]
+            .map(([c, t]) => `<div class="mi"><i style="width:12px;height:12px;border-radius:50%;background:${c};border:1px dashed #aaa;margin-top:3px;flex:none"></i><span>${t}</span></div>`).join("")}<hr><div class="mi"><span><small>Arrastar move · setas: ajuste fino · Shift+setas: passo maior · Esc: soltar · Ctrl+Z / Ctrl+Y · Ctrl+S salva</small></span></div></div>` : ""}
+          <div class="fl zoomb" role="group" aria-label="Zoom da planta">
+            <button class="ib" data-a="zoom-p" data-v="-1" ${z <= 1 ? "disabled" : ""} title="Diminuir" aria-label="Diminuir"><ha-icon icon="mdi:minus"></ha-icon></button>
+            <span class="zoom-v">${Math.round(z * 100)}%</span>
+            <button class="ib" data-a="zoom-p" data-v="1" ${z >= 3 ? "disabled" : ""} title="Aumentar" aria-label="Aumentar"><ha-icon icon="mdi:plus"></ha-icon></button>
+            <button class="ib" data-a="zoom-p" data-v="0" ${z === 1 ? "disabled" : ""} title="Caber na tela" aria-label="Caber na tela"><ha-icon icon="mdi:fit-to-screen-outline"></ha-icon></button>
+          </div>
+          ${this._inspFechado ? `<button class="ib fl abre-insp" data-a="insp" title="Mostrar o painel" aria-label="Mostrar o painel"><ha-icon icon="mdi:dock-right"></ha-icon></button>` : ""}
         </div>
-        ${this._lado()}
+        <div class="status">${this._sel === "ex:visual" ? `<span><b>Visual do card</b> · vale para a casa toda; não fica num lugar da planta</span>`
+            : this._sel ? `<span><b>${this._e(this._nomeSel())}</b> · arraste para mover · setas: ajuste fino · Esc: soltar</span>` : `<span><b>Toque</b> num item para configurar · <b>arraste</b> para mover</span>`}
+          <span class="leg" aria-label="Legenda">${[vis.some((b) => !b.semEntidade && !String(b.chave).startsWith("climate.") && b.aparencia === "icone") && leg("#03a9f4", "", "botão"),
+            vis.some((b) => String(b.chave).startsWith("climate.")) && leg("#009688", "", "ar"), this._rb && !this._rbOculto() && leg("#2e7d32", "", "robô"),
+            vis.some((b) => b.semEntidade) && leg("#e53935", "", "sem entidade"), vis.some((b) => b.aparencia !== "icone") && leg("transparent", "1px dashed #aaa", "invisível")].filter(Boolean).join("")}</span></div>
       </div>
-      ${this._mais ? `<section class="bloco mais">
-        ${this._versoesHtml()}
-        ${ocultos.length ? `<h3>Botões excluídos</h3><p class="nota">Marque para trazer de volta. As imagens dessas luzes continuam acendendo pela entidade.</p>
-          <div class="bt-lista">${ocultos.map((b) => `<label class="bt-l"><input type="checkbox" data-a="bt-ver" data-chave="${this._e(b.chave)}"><span><b>${this._e(b.nome)}</b><small>${this._e(b.chave)}</small></span></label>`).join("")}</div>` : ""}
-        ${comodos.length ? `<h3 style="margin-top:12px">Cômodos ↔ áreas do HA</h3><p class="nota">Serve para tocar no cômodo e ver os sensores dele (próximas versões).${this._areas.length ? "" : " <b>Nenhuma área no Home Assistant:</b> crie em Configurações › Áreas, ou pule (é opcional)."}</p>
-          <div class="com-lista">${comodos.map((c) => `<label class="com-l"><span>${this._e(c.nome)}</span>
-            <select data-a="com" data-c="${this._e(c.nome)}"><option value="">— sem área —</option>
-            ${this._areas.map((a) => `<option value="${this._e(a.area_id)}" ${this._lig.comodos[c.nome] === a.area_id ? "selected" : ""}>${this._e(a.name)}</option>`).join("")}</select></label>`).join("")}</div>` : ""}</section>` : ""}
-      <div class="resumo" style="margin-top:12px"><div><b>${g.layers.length}</b> imagens de luz</div><div><b>${vis.length}</b> botões</div>
-        ${this._meds.length ? `<div><b>${this._meds.length}</b> ${this._meds.length === 1 ? "indicador" : "indicadores"}</div>` : ""}
-        ${semEnt ? `<div class="erro"><b>${semEnt}</b> sem entidade (não aparecem na planta)</div>` : ""}
-        ${ocultos.length ? `<div class="mudo"><b>${ocultos.length}</b> excluídos</div>` : ""}</div>
-      <div class="aviso">Ao salvar, a planta passa a usar estas imagens, entidades e botões. A configuração de antes fica guardada
-        (as 20 últimas): para voltar, <b>Mais opções › Versões salvas</b>.</div>
-      <div class="acoes"><button class="bt" data-a="aplicar">Salvar</button><button class="bt sec" data-a="passo" data-p="2">‹ Voltar</button></div>`;
+      ${this._inspetor()}
+    </div>`;
+  }
+
+  // Painel da direita: abas Itens | Propriedades (o que está escolhido); a borda alarga, o botão recolhe
+  _inspetor() {
+    const html = this._lado(), itens = html.trimStart().startsWith('<aside class="lado itens"');
+    return `<div class="insp"><i class="lado-borda" title="Arraste para alargar" aria-hidden="true"></i>
+      <div class="so-cel alca" aria-hidden="true"></div><div class="itabs" role="tablist">
+        <button class="itab${itens ? " on" : ""}" role="tab" aria-selected="${itens}" data-a="sel" data-k="">Itens <small style="color:var(--secondary-text-color)">${(this._gerado?.lista || []).filter((b) => !b.oculto).length + this._meds.length + (this._rb ? 1 : 0) + 3}</small></button>
+        <button class="itab${itens ? "" : " on"}" role="tab" aria-selected="${!itens}" ${itens ? 'disabled title="Escolha um item na planta ou na lista"' : ""}>Propriedades</button>
+        <button class="ib" data-a="insp" title="Recolher o painel" aria-label="Recolher o painel"><ha-icon icon="mdi:dock-right"></ha-icon></button>
+      </div>
+      <div class="irol">${html}</div></div>`;
+  }
+
+  // Menu "+ Adicionar": tudo o que pode entrar na planta (tipos novos de aparelho entram aqui)
+  _menuAddHtml() {
+    const ex = this._extras || {};
+    const it = (a, icone, rot, sub, extra = "") => `<button class="mi" role="menuitem" data-a="${a}" ${extra}><ha-icon icon="${icone}"></ha-icon><span><b>${rot}</b><small>${sub}</small></span></button>`;
+    const itens = [
+      it("novo-botao", "mdi:gesture-tap-button", "Botão", "luz ou aparelho que liga e desliga"),
+      it("novo-med", "mdi:flash", "Indicador", "consumo (W) ou sensor (presença, porta…)"),
+      this._rb ? "" : it("novo-robo", "mdi:robot-vacuum", "Robô aspirador", "situação, limpar cômodo e área"),
+      ex.saudacao && !ex.saudacao.mostrar ? it("ex-mostrar", "mdi:weather-sunny", "Saudação", "bom dia, hora e data", 'data-x="saudacao"') : "",
+      ex.luzes && !ex.luzes.mostrar ? it("ex-mostrar", "mdi:lightbulb-group", "Luzes acesas", "contador e \"Desligar todas\"", 'data-x="luzes"') : "",
+    ].join("");
+    return `<button class="bt" data-a="menu-add" aria-haspopup="menu" aria-expanded="${!!this._menuAdd}"><ha-icon icon="mdi:plus"></ha-icon>Adicionar</button>
+      ${this._menuAdd ? `<div class="menu" role="menu">${itens}</div>` : ""}`;
+  }
+
+  // Luzes de um botão (13/12/2026): a do botão e as das imagens que acendem com outra entidade. Ligadas pelo campo
+  // "botao" da ligação (jeito novo) ou, nas plantas antigas, pelo toque longo do ícone (hold): tecla + lâmpadas RGB.
+  _grupoLuzes(b) {
+    if (!b?.luz) return [];
+    const L = this._lig?.luzes || {}, ic = (this._icons || []).find((x) => x.entity === b.chave) || {};
+    const segura = new Set([ic.hold, ...(Array.isArray(ic.hold_fallback) ? ic.hold_fallback : [])].filter(Boolean));
+    const nomes = new Set(this._luzesDaPlanta().map((l) => l.nome)), minha = L[b.luz]?.entity;
+    const subs = Object.entries(L).filter(([n, g]) => n !== b.luz && nomes.has(n)
+      && (g?.botao === b.luz || (!g?.botao && g?.entity && g.entity !== minha && segura.has(g.entity)))).map(([n]) => n);
+    return [b.luz, ...subs];
+  }
+
+  // O que uma entidade faz de verdade (pelos atributos do HA, não pelo nome): cor, temperatura, brilho e, se for grupo
+  // de luzes, os membros.
+  _capEnt(eid) {
+    const st = this._hass?.states || {}, modos = new Set(), membros = [];
+    const junta = (e, n = 0) => { const a = st[e]?.attributes || {}; (a.supported_color_modes || []).forEach((m) => modos.add(m));
+      if (n < 2 && Array.isArray(a.entity_id)) a.entity_id.forEach((m) => { if (!n) membros.push(m); junta(m, n + 1); }); };
+    if (eid) junta(eid);
+    const cor = [...modos].some((m) => ["hs", "rgb", "rgbw", "rgbww", "xy"].includes(m)), temperatura = modos.has("color_temp");
+    const brilho = cor || temperatura || modos.has("brightness") || modos.has("white");
+    const rotulo = !eid ? "" : !st[eid] ? "não existe no HA" : [membros.length ? `grupo de ${membros.length}` : "", cor ? "cor" : "", temperatura ? "temperatura" : "",
+      !cor && !temperatura && brilho ? "brilho" : "", !brilho ? "liga e desliga" : ""].filter(Boolean).join(" · ");
+    return { cor, temperatura, brilho, membros, rotulo };
+  }
+
+
+  // Qual entidade o "segurar" abre: a escolhida no editor (botoes[chave].hold), senão a do ícone salvo, senão a 1ª
+  // lâmpada das imagens com outra entidade ("" = os detalhes da entidade do botão). Igual ao gerador.
+  _segurarDe(b, outras) {
+    const bt = this._botoes?.[b.chave];
+    if (bt && "hold" in bt) return bt.hold || "";
+    const ic = (this._icons || []).find((x) => x.entity === b.chave);
+    if (ic?.hold) return ic.hold;
+    return outras[0] || "";
+  }
+
+  // Painel sem seleção: os itens da planta (o que falta, a lista de tudo e os excluídos)
+  // O que a luz de um botão faz de verdade, pelas entidades (13/12/2026; não pelo nome "Led"): a entidade do botão, a
+  // da luz, a que o toque longo abre e as de reserva; grupo de luzes conta pelos membros. A entidade de energia (relé)
+  // não conta: ela só liga a lâmpada. Seletor de cor (input_select) = imagens de cor fixa.
+  _capacidadeLuz(b) {
+    const st = this._hass?.states || {};
+    const lig = (b?.luz && this._lig?.luzes?.[b.luz]) || {};
+    const ic = (this._icons || []).find((x) => x.entity === b?.chave) || {};
+    const doGrupo = this._grupoLuzes?.(b).map((n) => this._lig?.luzes?.[n]?.entity) || [];
+    const ents = [...new Set([b?.chave, lig.entity, ic.hold, ...(Array.isArray(ic.hold_fallback) ? ic.hold_fallback : []), ...(Array.isArray(lig.fallback) ? lig.fallback : []), ...doGrupo]
+      .filter((e) => typeof e === "string" && e.startsWith("light.")))];
+    const modos = new Set();
+    const junta = (e, n = 0) => { const a = st[e]?.attributes || {}; (a.supported_color_modes || []).forEach((m) => modos.add(m));
+      if (n < 2 && Array.isArray(a.entity_id)) a.entity_id.forEach((m) => junta(m, n + 1)); }; // grupo de luzes: os membros também
+    ents.forEach((e) => junta(e));
+    const temMapa = this._luzesDaPlanta?.().find((x) => x.nome === b?.luz)?.tipo === "rgb";
+    if ([...modos].some((m) => ["hs", "rgb", "rgbw", "rgbww", "xy"].includes(m))) return { tipo: "rgb", rotulo: "cor RGB" };
+    if (lig.color_entity && lig.opcoes?.cor !== false) return { tipo: "seletor", rotulo: "cores fixas" };
+    if (modos.has("color_temp")) return { tipo: "temperatura", rotulo: "temperatura de cor" };
+    if (modos.has("brightness") || modos.has("white")) return { tipo: "brilho", rotulo: "com brilho" };
+    return { tipo: "simples", rotulo: temMapa ? "liga e desliga (sem cor: confira a entidade)" : "" };
+  }
+
+  _normBusca(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR"); }
+
+  // Filtra a lista de Itens pela busca guardada (nome, entidade, nome no HA, grupo, tipo e cômodo; sem acento e sem
+  // diferença de maiúsculas). Só esconde linhas: nada da planta muda e a seleção continua.
+  _filtrarItens() {
+    const lado = this.shadowRoot.querySelector(".lado.itens");
+    if (!lado) return;
+    const q = this._normBusca(this._buscaIt || "").split(/\s+/).filter(Boolean);
+    let cab = null, n = 0, total = 0;
+    const fecha = () => { if (!cab) return; cab.hidden = !n; const c = cab.querySelector("span:last-child"); if (c) c.textContent = q.length ? `${n} de ${cab.dataset.n}` : cab.dataset.n; };
+    lado.querySelectorAll(":scope > .grp, :scope > .it").forEach((x) => {
+      if (x.classList.contains("grp")) { fecha(); cab = x; n = 0; return; }
+      const alvo = x.dataset.busca || this._normBusca(x.textContent);
+      x.hidden = q.length > 0 && !q.every((w) => alvo.includes(w));
+      if (!x.hidden) { n++; total++; }
+    });
+    fecha();
+    const vazio = lado.querySelector(".busca-vazia");
+    if (vazio) { vazio.hidden = !q.length || total > 0; vazio.querySelector("b").textContent = this._buscaIt || ""; }
+    const limpar = lado.querySelector(".busca-limpar");
+    if (limpar) limpar.hidden = !q.length;
+  }
+
+  _ladoItens(borda) {
+    const g = this._gerado, vis = g.lista.filter((b) => !b.oculto), ocultos = g.lista.filter((b) => b.oculto);
+    const it = (k, icone, nome, sub, at = false, dica = "", grupo = "") => `<button class="it${this._sel === k ? " on" : ""}" data-a="sel" data-k="${this._e(k)}" data-busca="${this._e(this._normBusca([nome, sub, k, this._hass.states[k]?.attributes?.friendly_name, grupo, at ? "precisa de atencao" : "", comodo(this._gerado.lista.find((x) => x.chave === k))].filter(Boolean).join(" ")))}"${dica ? ` title="${this._e(dica)}" aria-label="${this._e(`${nome}: ${dica}`)}"` : ""}><ha-icon icon="${icone}"></ha-icon><span>${this._e(nome)}</span>${sub ? `<small${at ? ' style="color:var(--co-aviso-texto)"' : ""}>${this._e(sub)}</small>` : ""}</button>`;
+    const grp = (t, l, cl = "") => l.length ? `<div class="grp${cl ? ` ${cl}` : ""}" data-n="${l.length}"><span>${t}</span><span>${l.length}</span></div>${l.join("")}` : "";
+    const existe = (e) => !!this._hass.states[e];
+    const sumiu = (b) => !b.semEntidade && String(b.chave).includes(".") && !String(b.chave).startsWith("luz:") && !existe(b.chave);
+    const sumidas = this._imgsSumidas || [];
+    const ord = (a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR");
+    const comodo = (b) => (b && this._comodoDe?.(b)) || "";
+    const atencao = [...vis.filter((b) => b.semEntidade).map((b) => it(b.chave, "mdi:alert-circle-outline", b.nome, "sem entidade", true)),
+      ...vis.filter(sumiu).map((b) => it(b.chave, "mdi:alert-circle-outline", b.nome, "não existe no HA", true, `${b.chave} não existe mais no Home Assistant: escolha outra`)),
+      ...vis.filter((b) => !b.semEntidade && !sumiu(b) && b.luz && !b.imagens && !this._grupoLuzes(b).slice(1).length).map((b) => it(b.chave, "mdi:alert-circle-outline", b.nome, "sem imagem", true)),
+      // Mapa de luz RGB ligado a uma entidade que não informa cor (relé, luz só de brilho): a planta pinta de branco
+      ...vis.filter((b) => !b.semEntidade && !sumiu(b) && b.luz && this._grupoLuzes(b).some((n) => this._mapaSemCor(n))).map((b) => it(b.chave, "mdi:alert-circle-outline", b.nome, "imagem RGB sem cor", true, this._grupoLuzes(b).map((n) => this._mapaSemCor(n)).find(Boolean))),
+      ...vis.filter((b) => !b.semEntidade && b.luz && this._grupoLuzes(b).slice(1).some((n) => !this._lig.luzes[n]?.entity)).map((b) => it(b.chave, "mdi:alert-circle-outline", b.nome, "falta o controle RGB", true, "Este botão tem imagem RGB, mas falta escolher a lâmpada ou o grupo que dá a cor.")),
+      ...this._meds.filter((m) => !m.sensor || !existe(m.sensor)).map((m) => it(`med:${m.id}`, "mdi:alert-circle-outline", m.nome || m.sensor || "Indicador", m.sensor ? "não existe no HA" : "sem entidade", true, m.sensor ? `${m.sensor} não existe mais no Home Assistant` : "")),
+      ...(this._rb?.entidade && !existe(this._rb.entidade) ? [it("robo", "mdi:alert-circle-outline", "Robô aspirador", "não existe no HA", true, `${this._rb.entidade} não existe mais no Home Assistant`)] : []),
+      ...(sumidas.length ? [`<button class="it" data-a="passo" data-p="2"><ha-icon icon="mdi:image-broken-variant"></ha-icon><span>${sumidas.length === 1 ? "1 imagem sumiu da pasta" : `${sumidas.length} imagens sumiram da pasta`}</span><small style="color:var(--co-aviso-texto)">ver em Imagens</small></button>`] : [])];
+    const ok = vis.filter((b) => !b.semEntidade && !sumiu(b));
+    // grupo pela capacidade de verdade das entidades (não pelo nome): "Luzes com cor" = cor RGB ou seletor de cor fixa
+    const capac = (b) => this._capacidadeLuz(b);
+    const tipo = (b) => String(b.chave).startsWith("climate.") ? "ar" : ["rgb", "seletor"].includes(capac(b).tipo) ? "cor" : "luz";
+    const linha = (b) => { const c = tipo(b) === "ar" ? null : capac(b); return it(b.chave, b.icon || (tipo(b) === "ar" ? "mdi:air-conditioner" : tipo(b) === "cor" ? "mdi:palette-outline" : b.forma === "ponto" ? "mdi:lightbulb" : "mdi:vector-square"), b.nome,
+      [this._estadoEnt(b.chave) === "indisponível" ? "indisponível" : "", c?.rotulo, comodo(b)].filter(Boolean).join(" · "), this._estadoEnt(b.chave) === "indisponível", "",
+      { ar: "ar-condicionado clima", cor: "luz luzes com cor rgb led", luz: "luz luzes lampada" }[tipo(b)] + " " + (c?.rotulo || "")); };
+    const ex = this._extras || {}, rs = ex.visual?.resumo || "cantos";
+    const meds = this._meds.filter((m) => m.sensor && existe(m.sensor)).map((m) => it(`med:${m.id}`, m.icone || (m.tipo === "estado" ? "mdi:motion-sensor" : "mdi:flash"), m.nome || this._hass.states[m.sensor]?.attributes?.friendly_name || m.sensor, rs === "livre" || m.onde === "lugar" ? "na casa" : "no resumo", false, "", "indicador indicadores sensor"));
+    const extras = [it("ex:visual", "mdi:view-dashboard-outline", "Visual do card", { livre: "posição livre", ilha: "ilha compacta" }[rs] || "faixa no topo"),
+      ex.saudacao?.mostrar ? it("ex:saudacao", "mdi:weather-sunny", "Saudação", rs === "livre" ? "posição livre" : rs === "ilha" ? "na ilha" : "na faixa") : "",
+      ex.luzes?.mostrar ? it("ex:luzes", "mdi:lightbulb-group", "Luzes acesas", "visível") : "",
+      this._rb ? it("robo", "mdi:robot-vacuum", "Robô aspirador", this._rbOculto() ? "escondido na planta" : this._rbCal || (this._rb.calib_chao || []).length >= 2 || (this._rb.calib || []).length >= 2 ? "calibrado" : "falta calibrar") : ""].filter(Boolean);
+    const exc = ocultos.map((b) => { const aberto = this._exclMenu === b.chave;
+      return `<div class="it it-exc" data-busca="${this._e(this._normBusca([b.nome, b.chave, "excluidos excluido", comodo(b)].join(" ")))}"><ha-icon icon="mdi:delete-outline"></ha-icon><span>${this._e(b.nome)}</span>
+        <div class="mais-w"><button class="ib" data-a="exc-menu" data-chave="${this._e(b.chave)}" aria-haspopup="menu" aria-expanded="${aberto}" title="Opções de ${this._e(b.nome)}" aria-label="Opções de ${this._e(b.nome)}"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+        ${aberto ? `<div class="menu mais" role="menu"><button class="mi" role="menuitem" data-a="bt-voltar" data-chave="${this._e(b.chave)}"><ha-icon icon="mdi:restore"></ha-icon><span><b>Trazer de volta</b><small>volta para a planta, no mesmo lugar</small></span></button>
+          <button class="mi perigo" role="menuitem" data-a="bt-excluir-vez" data-chave="${this._e(b.chave)}"><ha-icon icon="mdi:delete-forever-outline"></ha-icon><span><b>Excluir definitivamente</b><small>tira da configuração; pede confirmação</small></span></button></div>` : ""}</div></div>`; });
+    return `<aside class="lado itens" aria-label="Itens da planta">${borda}<label class="busca campo"><ha-icon icon="mdi:magnify"></ha-icon><input class="busca-it" type="search" placeholder="Nome, entidade ou cômodo" aria-label="Procurar item da planta" value="${this._e(this._buscaIt || "")}" style="flex:1;min-width:0;background:none;border:0;color:inherit;font:inherit;outline:0;min-height:0;margin:0;padding:0"><button type="button" class="ib busca-limpar" data-a="busca-limpar" title="Limpar a busca" aria-label="Limpar a busca"${this._buscaIt ? "" : " hidden"}><ha-icon icon="mdi:close"></ha-icon></button></label>
+      <p class="dica busca-vazia" role="status" hidden>Nenhum item com “<b></b>”. Procure pelo nome, pela entidade (ex.: light.sala) ou pelo cômodo.</p>
+      ${grp("Precisa de atenção", atencao)}
+      ${grp("Luzes", ok.filter((b) => tipo(b) === "luz").sort(ord).map(linha))}
+      ${grp("Luzes com cor", ok.filter((b) => tipo(b) === "cor").sort(ord).map(linha))}
+      ${grp("Ar-condicionado", ok.filter((b) => tipo(b) === "ar").sort(ord).map(linha))}
+      ${grp("Indicadores", meds)}
+      ${grp("Na planta também", extras)}
+      ${grp("Excluídos", exc, "grp-excl")}
+      ${!vis.length && !this._meds.length ? `<p class="dica" style="padding:0 14px">Use <b>+ Adicionar</b> para pôr botões, indicadores e o robô.</p>` : ""}
+    </aside>`;
   }
 
   // Quadro ao lado: o que está selecionado (botão, medidor) ou a dica
   _lado() {
-    const borda = `<i class="lado-borda" title="Arraste para alargar" aria-hidden="true"></i>`;
+    const borda0 = "", borda = "";
+    if (this._sel === "robo" && this._rb) return this._ladoRobo(borda);
     if (String(this._sel || "").startsWith("med:")) {
       const m = this._meds.find((x) => `med:${x.id}` === this._sel);
       if (m) return this._ladoMedidor(m, borda);
     }
+    if (this._sel === "ex:visual" && this._extras?.visual) return this._ladoVisual();
     if (String(this._sel || "").startsWith("ex:")) {
       const k = this._sel.slice(3);
       if (this._extras[k]?.mostrar) return this._ladoExtra(k, borda);
     }
-    const sel = this._gerado.lista.find((b) => b.chave === this._sel);
-    if (!sel) return `<aside class="lado vazio-l">${borda}<p class="nota">Clique num botão ou num medidor da planta para configurar.</p>
-      <p class="nota"><b>+ Novo botão</b> cria um botão a mais (marque as imagens que ele acende, ou deixe sem imagem: só liga e desliga).
-      <b>+ Novo indicador</b> mostra em cima da planta o consumo de um aparelho (⚡ 1.250 W) ou um sensor (presença, movimento, porta…).</p></aside>`;
-    return this._ladoBotao(sel, borda);
+    const sel = this._gerado.lista.find((b) => b.chave === this._sel && !b.oculto);
+    return sel ? this._ladoBotao(sel, borda) : this._ladoItens(borda0);
   }
 
   // Título da saudação como o card vai mostrar (automático ou o texto escolhido; {saudacao} = Bom dia / Boa tarde / Boa noite)
@@ -1156,10 +2127,31 @@ class CoHousePanel extends HTMLElement {
         <div class="g"><span>Aparência</span><div class="seg">${[["1", "Com fundo"], ["0", "Só o texto"]].map(([v, r]) => `<button data-a="ex-op" data-x="saudacao" data-c="fundo" data-v="${v}" class="${(o.fundo === false ? "0" : "1") === v ? "on" : ""}">${r}</button>`).join("")}</div></div>
         ${tam}${bts}</aside>`;
     }
+    // textos (14/12/2026): Padrão / Texto próprio / Só o símbolo, para o contador e para o botão
+    const lt = this._luzModos(o);
+    const modo = (c, atual, rotPad, campo, valor, ex) => `<div class="seg">${[["padrao", "Padrão"], ["proprio", "Texto próprio"], ["simbolo", "Só o símbolo"]].map(([v, r]) => `<button data-a="ex-modo" data-x="luzes" data-c="${c}" data-v="${v}" class="${atual === v ? "on" : ""}" aria-pressed="${atual === v}">${r}</button>`).join("")}</div>
+        ${atual === "proprio" ? `<label class="lig-c"><input class="txt" data-a="ex-op" data-x="luzes" data-c="${campo}" value="${this._e(valor || "")}" placeholder="${this._e(ex)}" aria-label="Texto"></label><small class="sub-t">Aparece igual com 1 ou mais luzes (não muda para o singular).</small>` : `<small class="sub-t">${atual === "simbolo" ? "Só o ícone" : rotPad}.</small>`}`;
     return `<aside class="lado">${borda}<h3>Luzes acesas</h3><small class="sub-t">aparece só quando há luz acesa</small>
       <div class="g"><span>Mostrar</span><div class="chks">${chk("contador", "Quantas luzes estão acesas")}${chk("botao", "Botão de desligar todas")}</div></div>
-      ${o.botao === false ? "" : `<div class="g"><label class="lig-c"><span>Texto do botão</span><input class="txt" data-a="ex-op" data-x="luzes" data-c="texto_botao" value="${this._e(o.texto_botao || "")}" placeholder="Desligar Todas as Luzes"></label></div>`}
+      ${o.contador === false ? "" : `<div class="g"><span>Texto do contador</span>${modo("modo_contador", lt.mc, "Ícone, número e \"luzes acesas\"", "texto_contador", o.texto_contador, "ex.: ligadas")}</div>`}
+      ${o.botao === false ? "" : `<div class="g"><span>Texto do botão</span>${modo("modo_botao", lt.mb, "Ícone e \"Desligar todas\"", "texto_botao", o.texto_botao, "ex.: Apagar tudo")}</div>`}
       ${tam}${bts}</aside>`;
+  }
+
+  // Visual do card (vale para a casa toda): posição livre (como sempre), resumo nos cantos ou ilha compacta
+  _ladoVisual() {
+    const v = this._extras.visual.resumo || "cantos";
+    const op = (k, ic, t, sub) => `<button class="opc${v === k ? " on" : ""}" data-a="visual-resumo" data-v="${k}" aria-pressed="${v === k}"><ha-icon icon="${ic}"></ha-icon><span><b>${t}</b><small>${sub}</small></span></button>`;
+    return `<aside class="lado">
+      <div class="cab"><span class="av"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon></span><div class="nm"><h3>Visual do card</h3><small class="sub-t">vale para a casa toda</small></div></div>
+      <div class="g"><span>Resumo da casa</span><div class="opcs">
+        ${op("cantos", "mdi:page-layout-header", "Faixa no topo (padrão)", "uma faixa acima da planta: hora e saudação à esquerda, luzes acesas e Desligar todas no meio, robô e engrenagem à direita")}
+        ${op("ilha", "mdi:dock-bottom", "Ilha compacta", "tudo numa barra só, embaixo da planta; a planta fica mais livre")}
+        ${op("livre", "mdi:cursor-move", "Posição livre", "saudação, luzes acesas e indicadores onde você colocou na planta (o visual antigo)")}
+        <button class="opc" disabled><ha-icon icon="mdi:floor-plan"></ha-icon><span><b>Por cômodos</b><small>em breve: controles de cada cômodo (junto com o 3D)</small></span></button></div>
+        <small class="sub-t">Na faixa e na ilha, a saudação, as luzes acesas e os indicadores saem da planta; a posição livre deles fica guardada para quando você voltar. A escolha vale depois de Salvar.</small></div>
+      <div class="g"><span>O que aparece</span><small class="sub-t">Saudação e Luzes acesas continuam com os textos e as opções de cada uma, em Itens.</small></div>
+    </aside>`;
   }
 
   // Versões guardadas pela integração a cada Salvar (as 20 últimas), com "voltar para esta"
@@ -1176,83 +2168,124 @@ class CoHousePanel extends HTMLElement {
       this._versoes = r?.versoes || [];
     } catch (e) {
       this._versoes = [];
-      this._msg = { erro: true, texto: e?.message || "Não deu para ler as versões salvas." };
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para ler as versões salvas.") };
     }
     this._carregandoV = false;
     this._render();
   }
 
   _versoesHtml() {
-    const tit = `<h3>Versões salvas</h3>`;
-    if (!this._versoes) { this._carregarVersoes(); return `${tit}<p class="nota">Carregando…</p>`; }
-    if (!this._versoes.length) return `${tit}<p class="nota">Nenhuma ainda: cada Salvar guarda a configuração de antes.</p>`;
-    return `${tit}<p class="nota">Cada Salvar guarda a configuração de antes (as 20 últimas). Voltar para uma delas troca a planta inteira; a que está agora também fica guardada.</p>
-      <div class="vers">${this._versoes.map((v) => `<div class="ver-l"><span><b>${this._quandoVersao(v.arquivo)}</b><small>${v.ruim ? "arquivo com defeito" : `${v.botoes} botões${v.medidores ? ` · ${v.medidores} ${v.medidores === 1 ? "indicador" : "indicadores"}` : ""}`}</small></span>
+    if (!this._versoes) { this._carregarVersoes(); return `<p class="nota">Carregando…</p>`; }
+    if (!this._versoes.length) return `<p class="nota">Nenhuma ainda: cada Salvar guarda a configuração de antes.</p>`;
+    return `<p class="nota">Cada Salvar guarda a configuração de antes, com as imagens dela (as 20 últimas, a última de cada dia por 30 dias e as de antes de salvar por cima).
+      Voltar para uma delas troca a planta inteira; a que está agora também fica guardada.</p>
+      <div class="vers"><div class="ver-l atual"><span><b>Agora</b><small>a planta salva que está em uso</small></span><span class="tag ok">atual</span></div>${this._versoes.map((v) => `<div class="ver-l"><span><b>${this._quandoVersao(v.arquivo)}</b><small>${v.ruim ? "arquivo com defeito" : `${v.botoes != null ? `${v.botoes} botões` : "configuração salva"}${v.medidores ? ` · ${v.medidores} ${v.medidores === 1 ? "indicador" : "indicadores"}` : ""}${v.forcado ? " · guardada antes de salvar por cima" : ""}`}</small></span>
         ${v.ruim ? "" : `<button class="bt sec${this._restaurando === v.arquivo ? " perigo" : ""}" data-a="versao" data-k="${this._e(v.arquivo)}">${this._restaurando === v.arquivo ? "Confirmar: voltar" : "Voltar para esta"}</button>`}</div>`).join("")}</div>`;
   }
+
 
   _ladoBotao(sel, borda) {
     const seg = (a, atual, ops) => `<div class="seg">${ops.map(([v, r]) => `<button data-a="${a}" data-v="${v}" class="${atual === v ? "on" : ""}">${r}</button>`).join("")}</div>`;
     const num = (k, r, v) => `<label><small>${r}</small><input type="number" step="0.1" data-a="bt-num" data-k="${k}" value="${v}"></label>`;
-    const LIGA = ["switch", "light", "input_boolean", "fan", "group"];
+    const LIGA = CO_LIGA;
     let luzHtml = "";
     if (sel.luz) {
-      const l = this._luzesDaPlanta().find((x) => x.nome === sel.luz) || { nome: sel.luz, tipo: "acesa", cores: [], arquivos: [] };
-      const lig = this._lig.luzes[sel.luz] || {};
-      const rgb = l.tipo === "rgb";
-      const op = (o) => lig.opcoes?.[o] ?? (o === "cor" ? l.tipo === "cor" || !!lig.color_entity : !!lig.power);
-      const L = this._e(sel.luz);
-      const chk = (o, rot) => `<label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="${o}" ${op(o) ? "checked" : ""}>${rot}</label>`;
-      // miniaturas: as desta luz primeiro, depois as livres, depois as de outras luzes
-      const ordem = (im) => { const e = this._esc[im.arquivo] || {}; const usada = ["acesa", "cor", "mapa"].includes(e.tipo); return !usada ? 1 : (e.luz || "").trim() === sel.luz ? 0 : 2; };
-      const imgs = this._imgs.filter((im) => this._esc[im.arquivo]?.tipo !== "base").sort((a, b) => ordem(a) - ordem(b));
-      const th = (im) => {
-        const e = this._esc[im.arquivo] || {}, usada = ["acesa", "cor", "mapa"].includes(e.tipo), on = usada && (e.luz || "").trim() === sel.luz;
-        const k = this._e(im.arquivo), url = `${this._imgUrl}${encodeURIComponent(im.arquivo)}?v=${im.mudou}`;
-        const info = on ? (e.tipo === "cor" ? `<em>cor: ${this._e(e.cor || "?")}</em>` : e.tipo === "mapa" ? `<em>Led RGB</em>` : "")
-          : usada ? `<em class="outra">em: ${this._e(e.luz)}</em>` : "";
-        return `<button class="th${on ? " on" : ""}" data-a="th" data-k="${k}" aria-pressed="${on}" title="${k}"><img src="${this._e(url)}" alt="" loading="lazy"><span>${on ? "✓ " : ""}${this._e(this._nomeDoArquivo(im.arquivo))}</span>${info}</button>`;
-      };
-      const coresMarcadas = Object.entries(this._esc).filter(([, e]) => e.tipo === "cor" && (e.luz || "").trim() === sel.luz);
+      // Painel da luz (13/12/2026, revisto): escolha rápida por miniaturas, como antes. Tocar marca ou desmarca; duas
+      // imagens = duas marcadas. Imagem "Mapa" (pintada na cor de uma lâmpada) numa tecla sem cor vai para a lâmpada com
+      // cor ligada a esta tecla (Led RGB atrás da tecla: entidade própria, energia na tecla), nunca para a tecla.
+      const main = sel.luz, grupo = this._grupoLuzes(sel), L = this._e(main);
+      if (this._buscaThSel !== sel.chave) { this._buscaTh = ""; this._buscaThSel = sel.chave; } // outro botão: busca limpa
+      const ligDe = (n) => this._lig.luzes[n] || {};
+      const lig = ligDe(main);
+      const nomeE = (e) => coNome(this._hass.states[e], e, e);
       const opcoesSel = this._hass.states[lig.color_entity]?.attributes?.options || [];
-      const iguais = Object.entries(this._lig.luzes).filter(([n, x]) => n !== sel.luz && x.entity && x.entity === lig.entity).map(([n]) => n);
+      const comSeletor = lig.opcoes?.cor ?? !!lig.color_entity; // a caixinha marcada já pede o seletor (antes de escolher a entidade)
+      const vivas = this._imgsVivas();
+      const usada = (e) => ["acesa", "cor", "mapa"].includes(e?.tipo);
+      const luzDe = (a) => (this._esc[a]?.luz || this._nomeDoArquivo(a, true)).trim();
+      const doGrupo = (a) => usada(this._esc[a]) && grupo.includes(luzDe(a));
+      const ordem = (im) => doGrupo(im.arquivo) ? 0 : usada(this._esc[im.arquivo]) ? 2 : 1;
+      const imgs = vivas.filter((im) => !["base", "cima"].includes(this._esc[im.arquivo]?.tipo)).sort((a, b) => ordem(a) - ordem(b));
+      const marcadas = imgs.filter((im) => doGrupo(im.arquivo));
+      // busca (13/12/2026): pelo nome da imagem, pelo arquivo, pelo botão onde ela está ou "rgb". Filtra sem redesenhar
+      // (_filtrarTh), para não atrapalhar quem está digitando.
+      const buscaDe = (im) => this._normBusca([this._nomeDoArquivo(im.arquivo), im.arquivo, luzDe(im.arquivo), this._lig.luzes[luzDe(im.arquivo)]?.botao, this._ehRgb(im.arquivo) ? "rgb" : ""].filter(Boolean).join(" "));
+      const numDe = (a) => marcadas.findIndex((im) => im.arquivo === a) + 1;
+      const th = (im, i) => {
+        const a = im.arquivo, e = this._esc[a] || {}, on = doGrupo(a), n = on ? luzDe(a) : "", k = this._e(a);
+        const ent = on ? ligDe(n).entity : "";
+        const rgb = this._ehRgb(a);
+        const info = on ? (e.tipo === "cor" && comSeletor && e.cor ? `<em>${this._e(e.cor)}</em>` : e.tipo === "mapa" ? `<em>RGB · ${this._e(ent ? nomeE(ent) : "falta o controle")}</em>` : "")
+          : usada(e) ? `<em class="outra">${rgb ? "RGB · " : ""}em: ${this._e(this._lig.luzes[luzDe(a)]?.botao || luzDe(a))}</em>` : rgb ? `<em>RGB</em>` : "";
+        return `<button class="th${on ? " on" : ""}${rgb ? " rgb" : ""}" data-a="th" data-k="${k}" data-q="${this._e(buscaDe(im))}" data-i="${i}"${on ? ` data-n="${numDe(a)}"` : ""} aria-pressed="${on}" title="${k}${rgb ? " · imagem RGB" : ""}"><img data-arq="${k}" src="${this._e(im.miniatura || im.url)}" alt="" loading="lazy"><span>${this._e(this._nomeDoArquivo(a))}</span>${info}</button>`;
+      };
+      const limTh = Math.max(6, marcadas.length);
+      // Cores fixas (13/12/2026): a cor de cada foto sai das opções da entidade do seletor, escolhida pela pessoa.
+      // Nada de adivinhar pelo nome do arquivo. Sem seletor escolhido, as fotos não mostram cor nenhuma.
+      const corSel = (im) => {
+        const a = im.arquivo, e = this._esc[a] || {};
+        if (!comSeletor || e.tipo !== "cor" || luzDe(a) !== main || !lig.color_entity) return "";
+        const fora = e.cor && !opcoesSel.includes(e.cor) ? [e.cor] : [];
+        if (!opcoesSel.length && !fora.length) return `<p class="falta esc-c">O seletor escolhido não tem opções.</p>`;
+        return `<div class="esc-c"><label class="esc-cor"><span>Cor desta foto</span><select data-a="img-cor-sel" data-k="${this._e(a)}"><option value="" ${e.cor ? "" : "selected"}>— escolha —</option>${[...opcoesSel, ...fora].map((c) => `<option value="${this._e(c)}" ${c === e.cor ? "selected" : ""}>${this._e(c)}${fora.includes(c) ? " (não existe no seletor)" : ""}</option>`).join("")}</select></label>${e.cor ? "" : `<p class="falta">Escolha a cor desta foto.</p>`}</div>`;
+      };
+      const ctlRgb = (im, i) => {
+        const n = luzDe(im.arquivo);
+        if (n === main || !grupo.includes(n) || this._esc[im.arquivo]?.tipo !== "mapa") return "";
+        const pri = marcadas.findIndex((x) => luzDe(x.arquivo) === n);
+        if (pri !== i) return `<small class="esc-c">Mesma cor da Imagem ${pri + 1}.</small>`;
+        const g = ligDe(n);
+        return `<div class="esc-c">${this._campoEnt(n, "entity", "Controle RGB: lâmpada ou grupo que dá a cor", ["light"])}
+          ${g.entity ? `<small class="sub-t">Tocar liga e desliga ${this._e(nomeE(lig.entity || sel.chave))}; segurar abre ${this._e(nomeE(g.entity))} para escolher a cor.</small>` : `<p class="falta">Escolha o controle RGB: a lâmpada ou o grupo que dá a cor desta imagem.</p>`}</div>`;
+      };
+      const tipoDe = (a) => this._ehRgb(a) ? `<span class="selo rgb">RGB</span>` : this._esc[a]?.tipo === "cor" && comSeletor ? `<small>cor fixa</small>` : `<small>comum</small>`;
+      const secImgs = `<div class="sec"><h4>Imagens que acendem · ${marcadas.length}${imgs.length > limTh || this._verTodas ? ` <a data-a="ver-todas">${this._verTodas ? "Ver menos" : `Ver todas (${imgs.length})`}</a>` : ""}</h4>
+          ${marcadas.length ? `<ol class="esc-l">${marcadas.map((im, i) => `<li><div class="esc-r"><b>Imagem ${i + 1}</b><span title="${this._e(im.arquivo)}">${this._e(this._nomeDoArquivo(im.arquivo))}</span>${tipoDe(im.arquivo)}<button class="x" data-a="th" data-k="${this._e(im.arquivo)}" aria-label="Tirar a imagem ${i + 1}" title="Tirar deste botão"><ha-icon icon="mdi:close"></ha-icon></button></div>${ctlRgb(im, i)}${corSel(im)}</li>`).join("")}</ol>` : imgs.length ? `<p class="falta">Nenhuma imagem escolhida: toque nas miniaturas.</p>` : ""}
+          ${imgs.length > 6 ? `<label class="campo busca-c busca-th-c"><ha-icon icon="mdi:magnify"></ha-icon><input class="busca-th" type="search" placeholder="Procurar imagem" aria-label="Procurar imagem" value="${this._e(this._buscaTh || "")}"></label>` : ""}
+          <div class="mini mini-th" data-lim="${limTh}" data-todas="${this._verTodas ? 1 : ""}">${imgs.map(th).join("")}</div>
+          <p class="nota th-vazia" role="status" hidden></p>
+          ${imgs.length ? `<div class="dica">Toque para escolher ou tirar. Pode escolher quantas quiser, comuns e RGB juntas.</div>` : `<div class="dica">Nenhuma imagem: envie na aba Imagens.</div>`}
+          </div>`;
+      const outrasLuzes = [...new Set(grupo.slice(1).map((n) => ligDe(n).entity).filter((e) => String(e || "").startsWith("light.") && e !== sel.chave))];
+      const segAtual = this._segurarDe(sel, outrasLuzes);
+      const secSegurar = outrasLuzes.length >= 2 ? `<div class="sec"><h4>Ao segurar o botão</h4>
+          <select class="larga" data-a="segurar" aria-label="Ao segurar o botão, abrir">${[["", `Detalhes de ${nomeE(sel.chave)}`], ...outrasLuzes.map((e) => [e, `Cor e brilho de ${nomeE(e)}`])]
+            .map(([v, r]) => `<option value="${this._e(v)}" ${v === segAtual ? "selected" : ""}>${this._e(r)}</option>`).join("")}</select>
+          <small class="sub-t">Abre os detalhes do Home Assistant da entidade escolhida.</small></div>` : "";
+      const iguais = Object.entries(this._lig.luzes).filter(([n, x]) => n !== main && x.entity && x.entity === lig.entity && !grupo.includes(n)).map(([n]) => n);
       luzHtml = `
-        <div class="g"><span>Imagens que acendem (toque para marcar)</span><div class="ths">${imgs.map(th).join("")}</div>
-          ${imgs.length ? "" : `<p class="nota">Nenhuma imagem: envie na etapa 2.</p>`}</div>
-        <div class="g">${this._campoEnt(sel.luz, "entity", rgb ? "Entidade (lâmpada / controlador do Led)" : "Entidade que liga e desliga", rgb ? ["light"] : LIGA)}
-          ${iguais.length ? `<small class="sub-t">Mesma entidade de: ${this._e(iguais.join(", "))}. As luzes acendem juntas, num botão só.</small>` : ""}</div>
-        <div class="g">${chk("cor", "Muda de cor por um seletor")}
-          ${op("cor") ? `<div class="sub">${this._campoEnt(sel.luz, "color_entity", "Seletor da cor", ["input_select", "select"])}
-            ${coresMarcadas.length ? `<div class="cores-l"><span>Cor de cada imagem (igual às opções do seletor)</span>
-              ${opcoesSel.length ? `<datalist id="co-cores">${opcoesSel.map((o) => `<option value="${this._e(o)}"></option>`).join("")}</datalist>` : ""}
-              ${coresMarcadas.map(([a, e]) => `<label><small title="${this._e(a)}">${this._e(this._nomeDoArquivo(a))}</small><input data-a="img-cor" data-k="${this._e(a)}" value="${this._e(e.cor || "")}" list="co-cores" placeholder="Cor"></label>`).join("")}</div>` : ""}</div>` : ""}</div>
-        ${String(lig.entity || "").startsWith("light.") || op("energia") ? `<div class="g">${chk("energia", "Esta lâmpada inteligente recebe energia de um interruptor")}
-          ${op("energia") ? `<div class="sub">${this._campoEnt(sel.luz, "power", "Interruptor que dá a energia", ["switch", "input_boolean"])}
-            <small class="sub-t">Com o interruptor desligado, a luz aparece apagada e o toque liga o interruptor.</small>
-            <span class="rot-s">Tocar com a luz acesa</span>${seg("lig-desl", lig.desligar === "lampada" ? "lampada" : "interruptor", [["interruptor", "Desliga o interruptor (recomendado)"], ["lampada", "Desliga só a lâmpada"]])}</div>`
-            : `<small class="sub-t">Marque só se houver um interruptor inteligente cortando a energia desta lâmpada (ex.: Led ligado num relé). Lâmpada comum: escolha o interruptor como entidade e deixe desmarcado.</small>`}</div>` : ""}`;
+        <div class="sec"><h4>Liga e desliga</h4>${this._campoEnt(main, "entity", "Entidade que liga e desliga", marcadas.some((im) => luzDe(im.arquivo) === main && this._esc[im.arquivo].tipo === "mapa") ? ["light"] : LIGA)}
+          ${iguais.length ? `<small class="sub-t">Mesma entidade de: ${this._e(iguais.join(", "))}. As luzes acendem juntas, num botão só.</small>` : ""}
+          <div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="cor" ${comSeletor ? "checked" : ""}>Muda de cor por um seletor (uma imagem por cor)</label>
+            ${comSeletor ? `<div class="sub">${this._campoEnt(main, "color_entity", "Seletor de cor", ["input_select", "select"])}${opcoesSel.length ? `<div class="dica">Opções: ${this._e(opcoesSel.join(", "))}</div>` : ""}</div>` : ""}</div>
+          </div>${secImgs}${secSegurar}`;
     } else {
-      const st = this._hass.states[sel.chave];
-      luzHtml = `<div class="g"><span>Entidade</span><div class="campo-ro"><b>${this._e(sel.chave)}</b><small>${st ? `${this._e(st.attributes?.friendly_name || "")} · ${this._e(st.state)}` : "não existe no HA"}</small></div>
-        <p class="nota">Botão da planta anterior (sem imagem de luz): dá para mudar o jeito e o lugar.</p></div>`;
+      const ic = this._icons.find((i) => i.entity === sel.chave);
+      luzHtml = `<div class="sec"><h4>Entidade</h4>${this._campoBusca(`data-a="ic-ent" data-k="${this._e(sel.chave)}"`, sel.chave, "Entidade deste botão", this._domsDoItem(ic, sel.chave))}
+        <small class="sub-t">Trocar a entidade mantém o lugar, o tamanho, o formato, o ícone e a aparência.</small>
+        <p class="nota">Botão da planta anterior (sem imagem de luz): dá para trocar a entidade, o jeito e o lugar.</p></div>`;
     }
     const nome = sel.luz
       ? `<input class="nome-luz" data-a="luz-nome" data-l="${this._e(sel.luz)}" value="${this._e(sel.luz)}" aria-label="Nome do botão" title="Nome (clique para mudar)">`
       : `<h3>${this._e(sel.nome)}</h3>`;
+    const mais = `<div class="mais-w"><button class="ib" data-a="item-menu" aria-haspopup="menu" aria-expanded="${!!this._itemMenu}" title="Mais ações" aria-label="Mais ações"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+      ${this._itemMenu ? `<div class="menu mais" role="menu"><button class="mi" role="menuitem" data-a="bt-padrao"><ha-icon icon="mdi:restore"></ha-icon><span><b>Voltar ao padrão</b><small>posição e jeito de antes</small></span></button>
+        <button class="mi perigo" role="menuitem" data-a="bt-excluir"><ha-icon icon="mdi:delete-outline"></ha-icon><span><b>Excluir botão</b><small>vai para Excluídos, em Itens</small></span></button></div>` : ""}</div>`;
     return `<aside class="lado">${borda}
-        ${nome}<small class="sub-t">${this._e(sel.semEntidade ? "falta escolher a entidade" : sel.chave)} · ${this._e(sel.origem)}</small>
+        <div class="cab"><span class="av"><ha-icon icon="${this._e(sel.icon || (sel.forma === "ponto" ? "mdi:lightbulb" : "mdi:vector-square"))}"></ha-icon></span><div class="nm">${nome}<small class="sub-t">${this._e(sel.semEntidade ? "sem entidade: escolha uma abaixo" : [this._lig?.luzes?.[sel.luz]?.entity || sel.chave, this._estadoEnt(this._lig?.luzes?.[sel.luz]?.entity || sel.chave), this._comodoDe(sel)].filter(Boolean).join(" · "))}</small></div>${mais}</div>
         ${sel.semEntidade ? `<p class="falta">Falta escolher a entidade. Sem ela o botão não aparece na planta (aqui ele fica vermelho).</p>` : ""}
         ${luzHtml}
-        <div class="g"><span>Formato</span>${seg("bt-forma", sel.forma, [["ponto", "Ícone"], ["circulo", "Círculo"], ["retangulo", "Retângulo"]])}</div>
-        <div class="g"><span>Aparência</span>${sel.forma === "ponto"
-          ? seg("bt-ap", sel.aparencia, [["icone", "Sempre"], ["hover", "Ao passar o mouse"], ["invisivel", "Invisível"]])
-          : seg("bt-ap", sel.aparencia, [["invisivel", "Invisível"], ["hover", "Contorno ao passar o mouse"]])}</div>
-        ${sel.forma === "ponto" && sel.aparencia !== "invisivel" ? `<div class="g"><span>Ícone</span>${customElements.get("ha-icon-picker") ? `<ha-icon-picker class="ico-pick"></ha-icon-picker>`
-          : `<div class="ico-txt"><ha-icon icon="${this._e(sel.icon || "mdi:lightbulb")}"></ha-icon><input class="txt" data-a="bt-icone" value="${this._e(sel.icon || "")}" placeholder="mdi:lightbulb"></div>`}</div>` : ""}
-        <div class="g"><span>Posição e tamanho (% da planta)</span>
-          <div class="linha">${num("x", "X (centro)", sel.x)}${num("y", "Y (centro)", sel.y)}</div>
-          ${sel.forma !== "ponto" ? `<div class="linha">${num("w", sel.forma === "circulo" ? "Diâmetro" : "Largura", sel.w)}${sel.forma === "retangulo" ? num("h", "Altura", sel.h) : ""}</div>` : ""}</div>
-        <div class="bts"><button class="bt sec" data-a="bt-excluir">Excluir botão</button><button class="bt sec" data-a="bt-padrao">Voltar ao padrão</button></div>
+        <div class="sec"><h4>Na planta</h4><div class="lbl" style="margin-top:0">Formato</div>${seg("bt-forma", sel.forma, [["ponto", "Ícone"], ["circulo", "Círculo"], ["retangulo", "Retângulo"]])}
+        <div class="lbl">Aparência</div>${sel.forma === "ponto"
+          ? seg("bt-ap", sel.aparencia, [["icone", "Sempre"], ["hover", "Ao passar"], ["invisivel", "Invisível"]])
+          : seg("bt-ap", sel.aparencia, [["invisivel", "Invisível"], ["hover", "Contorno ao passar o mouse"]])}
+          ${sel.aparencia === "hover" ? `<small class="sub-t">No celular e no tablet (sem mouse) ${sel.forma === "ponto" ? "o ícone aparece fraco" : "aparece um contorno fino"}, para dar para achar.</small>`
+            : sel.aparencia === "invisivel" ? `<small class="sub-t">Não aparece em nenhuma tela: bom para tocar direto num objeto da imagem (ex.: o abajur).</small>` : ""}
+        ${sel.forma === "ponto" && sel.aparencia !== "invisivel" ? `<div class="lbl">Ícone</div>${customElements.get("ha-icon-picker") ? `<ha-icon-picker class="ico-pick"></ha-icon-picker>`
+          : `<div class="ico-txt"><ha-icon icon="${this._e(sel.icon || "mdi:lightbulb")}"></ha-icon><input class="txt" data-a="bt-icone" value="${this._e(sel.icon || "")}" placeholder="mdi:lightbulb"></div>`}` : ""}</div>
+        <div class="sec${this._posAberta ? "" : " fech"}"><h4 data-a="pos-tog" style="cursor:pointer">Posição exata <span class="v">${String(Number(sel.x).toFixed(1)).replace(".", ",")}% · ${String(Number(sel.y).toFixed(1)).replace(".", ",")}% ${this._posAberta ? "▾" : "›"}</span></h4>
+          ${this._posAberta ? `<div class="linha">${num("x", "X (%)", sel.x)}${num("y", "Y (%)", sel.y)}</div>
+          ${sel.forma !== "ponto" ? `<div class="linha">${num("w", sel.forma === "circulo" ? "Diâmetro" : "Largura", sel.w)}${sel.forma === "retangulo" ? num("h", "Altura", sel.h) : ""}</div>` : ""}` : ""}</div>
       </aside>`;
   }
 
@@ -1262,8 +2295,11 @@ class CoHousePanel extends HTMLElement {
     const fmt = (x) => { if (!x) return ""; try { return this._hass.formatEntityState ? this._hass.formatEntityState(x) : x.state; } catch (e) { return x.state; } };
     if (m.tipo !== "estado") {
       const v = parseFloat(st?.state), un = st?.attributes?.unit_of_measurement || "W", min = Number(m.minimo);
-      const txt = Number.isFinite(v) ? `${v.toLocaleString("pt-BR", { maximumFractionDigits: un === "W" ? 0 : 2 })} ${un}` : "— W";
-      return { icone: m.icone || "mdi:flash", emoji: m.emoji, txt, ativo: Number.isFinite(v) && v >= (Number.isFinite(min) ? min : 0) };
+      const resumo = m.onde !== "lugar" && (this._extras?.visual?.resumo || "cantos") !== "livre";
+      const semTxt = !m.sensor ? "Escolha o sensor" : !st ? "Não existe no HA" : st.state === "unavailable" ? "Indisponível" : "Sem leitura";
+      const txt = Number.isFinite(v) ? coFmtMedida(v, un) : semTxt;
+      const abaixo = Number.isFinite(v) && v < (Number.isFinite(min) ? min : 0);
+      return { icone: m.icone || "mdi:flash", emoji: m.emoji, txt, ativo: resumo ? !(m.ocultar_abaixo && abaixo) : Number.isFinite(v) && !abaixo };
     }
     const s = String(st?.state || "").toLowerCase(), q = m.quando || "ligado";
     const ativo = !!st && (q === "sempre" || (q === "igual" ? s === String(m.valor || "").trim().toLowerCase() : ["on", "home", "open", "detected", "occupied", "active", "true", "unlocked", "playing"].includes(s)));
@@ -1277,11 +2313,15 @@ class CoHousePanel extends HTMLElement {
     const txt = (c, rot, ph, tipo = "text") => `<label class="lig-c"><span>${rot}</span><input class="txt" type="${tipo}" data-a="med" data-m="${id}" data-c="${c}" value="${this._e(m[c] ?? "")}" placeholder="${this._e(ph)}"></label>`;
     const icone = m.icone || (estado ? "mdi:motion-sensor" : "mdi:flash");
     const pv = this._previaIndicador(m);
+    const livre = (this._extras?.visual?.resumo || "cantos") === "livre", noLugar = livre || m.onde === "lugar";
     return `<aside class="lado">${borda}
-        <h3>Indicador</h3><small class="sub-t">um ícone livre na planta; tocar abre a entidade</small>
+        <div class="cab"><span class="av"><ha-icon icon="${this._e(m.emoji ? (estado ? "mdi:motion-sensor" : "mdi:flash") : icone)}"></ha-icon></span><div class="nm"><h3>${this._e(m.nome || "Indicador")}</h3><small class="sub-t">${noLugar ? "um ícone livre na planta" : "um valor no resumo de cima"}; tocar abre a entidade</small></div>
+          <div class="mais-w"><button class="ib" data-a="item-menu" aria-haspopup="menu" aria-expanded="${!!this._itemMenu}" title="Mais ações" aria-label="Mais ações"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+          ${this._itemMenu ? `<div class="menu mais" role="menu"><button class="mi perigo" role="menuitem" data-a="med-excluir" data-m="${id}"><ha-icon icon="mdi:delete-outline"></ha-icon><span><b>Excluir indicador</b><small>dá para desfazer</small></span></button></div>` : ""}</div></div>
         <div class="g"><span>Tipo</span>${segM("tipo", estado ? "estado" : "consumo", [["consumo", "Consumo (W)"], ["estado", "Sensor / estado"]])}</div>
         <div class="g">${this._campoBusca(`data-a="med" data-m="${id}" data-c="sensor"`, m.sensor || "", estado ? "Entidade (presença, movimento, porta…)" : "Sensor de potência (W)", estado ? ["*"] : ["potencia"])}</div>
         <div class="g">${txt("nome", "Nome", estado ? "Ex.: Presença na sala" : "Ex.: Fogão")}</div>
+        ${livre ? "" : `<div class="g"><span>Onde aparece</span>${segM("onde", noLugar ? "lugar" : "resumo", [["resumo", "No resumo"], ["lugar", "Num lugar da casa"]])}<small class="sub-t">${noLugar ? "Num lugar: um ícone na planta, perto do aparelho." : "No resumo: na pílula de cima, junto do robô (consumo da casa, temperatura externa)."}</small></div>`}
         ${estado ? `
         <div class="g"><span>Quando aparece</span>${segM("quando", m.quando || "ligado", [["ligado", "Ligado / detectado"], ["sempre", "Sempre"], ["igual", "Estado igual a…"]])}
           ${m.quando === "igual" ? `<div class="sub">${txt("valor", "Estado", "Ex.: open")}</div>` : ""}
@@ -1290,18 +2330,516 @@ class CoHousePanel extends HTMLElement {
           ${m.texto === "outra" ? `<div class="sub">${this._campoBusca(`data-a="med" data-m="${id}" data-c="texto_entidade"`, m.texto_entidade || "", "Entidade com a mensagem", ["*"])}</div>` : ""}
           ${m.texto === "fixo" ? `<div class="sub">${txt("texto_fixo", "Texto", "Ex.: Alguém na sala")}</div>` : ""}</div>
         <div class="g"><label class="op chk-l"><input type="checkbox" data-a="med" data-m="${id}" data-c="pulsar" ${m.pulsar ? "checked" : ""}>Pulsar enquanto aparece</label></div>`
-        : `<div class="g">${txt("minimo", "Aparece a partir de (W)", "5", "number")}<small class="sub-t">Abaixo disso o indicador some (aparelho desligado).</small></div>`}
+        : noLugar ? `<div class="g">${txt("minimo", "Aparece a partir de (W)", "5", "number")}<small class="sub-t">Abaixo disso o indicador some (aparelho desligado).</small></div>`
+        : `<div class="g"><label class="op chk-l"><input type="checkbox" data-a="med" data-m="${id}" data-c="ocultar_abaixo" ${m.ocultar_abaixo ? "checked" : ""}>Esconder quando estiver baixo</label>
+          ${m.ocultar_abaixo ? `<div class="sub">${txt("minimo", "Esconder abaixo de (W)", "5", "number")}</div>` : ""}
+          <small class="sub-t">${m.ocultar_abaixo ? "Abaixo desse valor o indicador some do resumo." : "Sempre aparece no resumo, inclusive com 0 W. Sem leitura, mostra o motivo."} Agora: ${this._e(pv.txt)}.</small></div>`}
+        <details class="g mais-ap"${this._medAparAberta ? " open" : ""}><summary>Aparência <small>ícone${noLugar ? " e fundo" : ""}</small></summary>
         <div class="g"><span>Ícone</span>${segM("modo_icone", m.emoji ? "emoji" : "ha", [["ha", "Do Home Assistant"], ["emoji", "Colorido (emoji)"]])}
           ${m.emoji ? `<div class="emos">${"⚡ 🔌 🔥 🍳 💡 🚶 🧍 👶 🐶 🚪 🪟 🔒 🔓 💧 🚿 🌡️ ❄️ 💨 📺 🧺 🔔 🚨 ⚠️ ✅ 🟢 🔴 ☀️ 🌙 🚗 📦".split(" ").map((e) => `<button data-a="med" data-m="${id}" data-c="emoji" data-v="${e}" class="${m.emoji === e ? "on" : ""}" aria-label="${e}">${e}</button>`).join("")}</div>
             <label class="lig-c"><span>Ou cole outro emoji</span><input class="txt" data-a="med" data-m="${id}" data-c="emoji" value="${this._e(m.emoji)}" maxlength="16"></label>
             <small class="sub-t">O desenho do emoji muda um pouco conforme o aparelho (Windows, iPhone, Android).</small>`
           : `<div class="sub">${customElements.get("ha-icon-picker") ? `<ha-icon-picker class="ico-pick-m"></ha-icon-picker>`
             : `<div class="ico-txt"><ha-icon icon="${this._e(icone)}"></ha-icon><input class="txt" data-a="med" data-m="${id}" data-c="icone" value="${this._e(m.icone || "")}" placeholder="${this._e(icone)}"></div>`}</div>`}</div>
-        <div class="g"><span>Aparência</span>${segM("fundo", m.fundo ? "1" : "0", [["0", "Só ícone e texto"], ["1", "Com fundo"]])}</div>
-        <div class="g"><span>Tamanho e ângulo</span><small class="sub-t">Na planta, o canto amarelo aumenta e diminui (agora: ${Math.round((m.escala || 1) * 100)}%) e a bolinha verde de cima gira.</small>
-          <div class="linha"><label><small>Ângulo (graus)</small><input type="number" step="1" data-a="med" data-m="${id}" data-c="angulo" value="${Number(m.angulo) || 0}"></label></div></div>
-        <div class="bts"><button class="bt sec" data-a="med-excluir" data-m="${id}">Excluir indicador</button></div>
+        ${noLugar ? `<div class="g"><span>Fundo</span>${segM("fundo", m.fundo ? "1" : "0", [["0", "Só ícone e texto"], ["1", "Com fundo"]])}</div>
+` : ""}
+        </details>
       </aside>`;
+  }
+
+  // ---------------------------------------------------------------- Robô (0.9.0): base na planta e calibração
+  // ---------------- calibração e divisões automáticas pelo mapa do robô (0.15)
+  // Posição da base: escolha + qual origem vale AGORA. Automática (padrão) = a base que o Co-Vacuum manda no mapa do robô;
+  // se o mapa não manda (ou o Co-Vacuum não está), vale a posição arrastada. Manual = sempre a arrastada.
+  _rbBaseHtml() {
+    const r = this._rb, manual = r.base_origem === "manual", info = this._rbBaseInfo;
+    if (!manual && r.entidade && (!info || info.eid !== r.entidade)) { // pergunta uma vez por robô; não bloqueia a tela
+      this._rbBaseInfo = { eid: r.entidade, lendo: true };
+      this._rbMapa().then((m) => { const b = m?.mapa?.base, o = m?.mapa?.origem; this._rbBaseInfo = { eid: r.entidade, tem: Array.isArray(b) && Array.isArray(o) }; },
+        (e) => { this._rbBaseInfo = { eid: r.entidade, tem: false, erro: e?.message || String(e) }; }).finally(() => { if (this._sel === "robo") this._render(); });
+    }
+    const i = this._rbBaseInfo?.eid === r.entidade ? this._rbBaseInfo : null;
+    const uso = manual ? ["pan", "a posição arrastada (o mapa do robô é ignorado)"]
+      : i?.lendo ? ["loading", "consultando o mapa do robô…"]
+      : i?.tem ? ["map-marker-check", "a base do mapa do robô (automática)"]
+      : ["pan", `a posição arrastada: o mapa do robô não informou a base${i?.erro ? ` (${i.erro})` : ""}`];
+    return `<div class="lbl" style="margin-top:0">Posição da base</div>
+      <div class="seg sg-base" role="radiogroup" aria-label="Posição da base">${[["auto", "map-marker-radius-outline", "Do mapa (automática)"], ["manual", "gesture-tap-hold", "Arrastar (manual)"]].map(([v, ic, t]) =>
+        `<button class="${(v === "manual") === manual ? "on" : ""}" role="radio" aria-checked="${(v === "manual") === manual}" data-a="robo-base" data-v="${v}"><ha-icon icon="mdi:${ic}"></ha-icon>${t}</button>`).join("")}</div>
+      <div class="dica base-uso" role="status"><ha-icon icon="mdi:${uso[0]}"></ha-icon> Em uso agora: <b>${this._e(uso[1])}</b></div>`;
+  }
+
+  async _rbMapa() {
+    const m = await this._hass.connection.sendMessagePromise({ type: "co_vacuum/mapa", entity_id: this._rb.entidade });
+    if (!m?.mapa) throw new Error("o Co-Vacuum ainda não recebeu o mapa do robô (espere uns segundos)");
+    return m;
+  }
+
+  async _rbCalcular() {
+    const { calibrar, celulasDoMapa } = await import(`/co_house/static/co-house-calibrar.js?v=${this._versao || ""}`);
+    const comodos = (this._sh()?.comodos || []).filter((c) => c.nome && c.pontos?.length >= 3);
+    const m = await this._rbMapa();
+    const cal = calibrar(m.mapa, await celulasDoMapa(m.mapa), comodos);
+    cal.total = comodos.length; cal.mapaId = m.mapa_id;
+    return { cal, comodos, m };
+  }
+
+  async _rbCalibrar(silencioso = false) {
+    if (!this._rb || this._rbOcupado) return;
+    this._rbOcupado = true; this._render();
+    try {
+      const { cal } = await this._rbCalcular();
+      if (cal.iou < 0.12) throw new Error(`o mapa do robô não encaixou bem na planta (${Math.round(cal.iou * 100)}%). Faça uma limpeza completa e tente de novo.`);
+      this._rbCal = cal;
+      this._rb.calib_chao = cal.calib_chao;
+      this._rb.salas = { ...cal.salas };
+      this._rbMsg = { texto: `✓ Calibrado e ${Object.keys(cal.salas).length} cômodos achados. Toque em Salvar.` };
+    } catch (e) {
+      if (!silencioso) this._rbMsg = { erro: true, texto: `Não deu para calibrar: ${this._erroTexto(e, "o robô não respondeu.", "co_vacuum")}` };
+    }
+    this._rbOcupado = false; this._render();
+  }
+
+  async _rbServico(servico, dados) {
+    const r = await this._hass.connection.sendMessagePromise({ type: "call_service", domain: "co_vacuum", service: servico,
+      service_data: { entity_id: this._rb.entidade, ...dados }, return_response: true });
+    return r?.response || {};
+  }
+
+  async _rbDivisoes() {
+    if (!this._rb || this._rbOcupado) return;
+    const { proximoPasso } = await import(`/co_house/static/co-house-divisoes.js?v=${this._versao || ""}`);
+    this._rbOcupado = true; this._rbDivLog = ["Começando…"]; this._render();
+    const log = (t) => { this._rbDivLog = [...this._rbDivLog, t]; this._render(); };
+    const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+    const tentados = new Set();
+    try {
+      for (let passo = 1; passo <= 16; passo++) {
+        const { cal, comodos } = await this._rbCalcular();
+        const p = proximoPasso(cal, comodos, tentados);
+        if (!p) { log("✓ As divisões do robô batem com a planta."); break; }
+        log(`${passo}. ${p.texto}…`);
+        const res = p.tipo === "cortar" ? await this._rbServico("split_room", { room: p.sala, start: p.a, end: p.b })
+          : await this._rbServico("merge_rooms", { rooms: p.salas });
+        if (res.resposta && !res.resposta.aceito) { tentados.add(p.chave); log("   o robô recusou (sobraria um pedaço pequeno); vou tentar outro jeito."); continue; }
+        let mudou = false;
+        for (let t = 0; t < 15 && !mudou; t++) { await espera(2000); try { mudou = (await this._rbMapa()).mapa_id !== cal.mapaId; } catch (e) { /* tenta de novo */ } }
+        if (!mudou) { tentados.add(p.chave); log("   o mapa do robô não mudou; pulando este passo."); continue; }
+        log("   feito.");
+      }
+      if (this._rbDivNomes) {
+        const { cal } = await this._rbCalcular();
+        const nomes = Object.fromEntries(Object.entries(cal.salas).map(([n, id]) => [id, n.slice(0, 19)]));
+        if (Object.keys(nomes).length) { await this._rbServico("rename_rooms", { names: nomes }); await espera(6000); log("✓ Nomes da planta enviados ao robô."); }
+      }
+    } catch (e) {
+      log(`Parou: ${this._erroTexto(e, "o robô não respondeu.", "co_vacuum")}`);
+    }
+    this._rbOcupado = false;
+    await this._rbCalibrar(true);
+  }
+
+  // this._rb = { entidade, x, y, voltar?, calib: [{rx, ry, px?, py?}], areas: [...] } (planta em %; rx/ry = coordenadas do robô)
+  async _rbCarregarLista() {
+    if (this._rbLista !== undefined || this._rbBuscando) return;
+    this._rbBuscando = true;
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_vacuum/robos" });
+      this._rbLista = r?.robos || [];
+    } catch (e) {
+      this._rbLista = null; // Co-Vacuum não instalado
+    }
+    this._rbBuscando = false;
+    if (this._passo === 3 && this._modo === "editar") this._render();
+  }
+
+  // Vista de cima (mesma conta do card): caixa = paredes + cômodos ± 40 cm, girada como o render
+  _rbCima() {
+    const sh = this._sh(), cam = this._rbCam();
+    if (!sh?.comodos?.length || !sh?.paredes?.length || !cam || !this._baseWH) return null;
+    const [W, H] = this._baseWH, pr = CoHouseSh3d.projetor(cam, W, H);
+    const c0 = sh.comodos[0].pontos[0], a = pr(c0[0], c0[1], 0), b = pr(c0[0] + 100, c0[1], 0);
+    const k = ((Math.round(Math.atan2(b[1] - a[1], b[0] - a[0]) / (Math.PI / 2)) % 4) + 4) % 4;
+    const T = (x, y) => [[x, y], [-y, x], [-x, -y], [y, -x]][k], Ti = (u, v) => [[u, v], [v, -u], [-u, -v], [-v, u]][k];
+    const todos = [...sh.paredes.flatMap((w) => [T(w[0], w[1]), T(w[2], w[3])]), ...sh.comodos.flatMap((c) => c.pontos.map((p) => T(p[0], p[1])))];
+    const xs = todos.map((p) => p[0]), ys = todos.map((p) => p[1]), m = 40;
+    const box = [Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) - Math.min(...xs) + 2 * m, Math.max(...ys) - Math.min(...ys) + 2 * m];
+    const foto = this._rb?.vista_cima || this._cfgTrabalho().imagens?.cima;
+    return { T, Ti, box, foto: foto ? this._pastaImagens() + encodeURIComponent(foto) : null };
+  }
+
+  // tela de ajuste da base na vista de cima (troca a planta 3D pela foto de cima; um pontinho arrastável)
+  _rbCimaHtml() {
+    const C = this._rbCima();
+    if (!C) return `<p class="erro">Precisa do Sweet Home importado (etapa 1) para a vista de cima.</p>`;
+    const r = this._rb, [u, v] = Array.isArray(r.base_chao) ? C.T(r.base_chao[0], r.base_chao[1]) : [C.box[0] + C.box[2] / 2, C.box[1] + C.box[3] / 2];
+    const esc = Math.max(C.box[2], C.box[3]) / 100;
+    return `<div class="rb-cima" style="aspect-ratio:${C.box[2].toFixed(1)} / ${C.box[3].toFixed(1)}">
+      <svg class="rb-cima-svg" viewBox="${C.box.map((x) => x.toFixed(1)).join(" ")}" preserveAspectRatio="xMidYMid meet">
+        ${C.foto ? `<image href="${this._e(C.foto)}" x="${C.box[0].toFixed(1)}" y="${C.box[1].toFixed(1)}" width="${C.box[2].toFixed(1)}" height="${C.box[3].toFixed(1)}" preserveAspectRatio="none"/>` : `<rect x="${C.box[0]}" y="${C.box[1]}" width="${C.box[2]}" height="${C.box[3]}" fill="#1c1f26"/>`}
+        <g class="rb-cima-base" transform="translate(${u.toFixed(1)} ${v.toFixed(1)})"><circle class="rb-cima-robo" r="${(esc * 1.6).toFixed(1)}"/><text class="rb-cima-emo" style="font-size:${(esc * 1.9).toFixed(1)}px">🤖</text></g>
+      </svg></div>
+      <p class="nota">${Array.isArray(r.base_chao) ? "Arraste a robô até onde a base fica de verdade." : "<b>A base ainda não foi marcada.</b> Arraste a robô até onde ela fica."} Fica salvo ao tocar em <b>Salvar</b> (lá embaixo). O ícone da vista 3D não muda: ele fica onde você puser no 3D.</p>`;
+  }
+
+  _rbPadraoCalib() { return [{ rx: 0, ry: 0 }, { rx: 150, ry: 0 }, { rx: 0, ry: 150 }]; }
+
+  // Ajuste do 3D (0.11.0): mesma conta do card (deslocar e esticar a partir do centro, em % da imagem)
+  _rbAj3d() { const a = this._rb?.ajuste3d || {}; return { sx: Number(a.sx) || 1, sy: Number(a.sy) || 1, dx: Number(a.dx) || 0, dy: Number(a.dy) || 0 }; }
+  _rbAj(x, y) { const a = this._rbAj3d(); return [(x - 50) * a.sx + 50 + a.dx, (y - 50) * a.sy + 50 + a.dy]; }
+  _rbAjDes(x, y) { const a = this._rbAj3d(); return [(x - 50 - a.dx) / a.sx + 50, (y - 50 - a.dy) / a.sy + 50]; }
+
+  _rbCam() { return this._sh()?.camera && window.CoHouseSh3d ? this._sh().camera : null; }
+
+  _rbCalibrado() {
+    if (!this._rb || !this._baseWH) return null;
+    const [W, H] = this._baseWH, cam = this._rbCam();
+    if (cam) { // pelo chão de verdade (cm do Sweet Home): a casa inteira fica precisa
+      const chao = (px, py) => { const [ux, uy] = this._rbAjDes(px, py); return CoHouseSh3d.chao(cam, W, H, (ux / 100) * W, (uy / 100) * H); };
+      const auto = (this._rb.calib_chao || []).map((p) => ({ px: p.x, py: p.y, rx: p.rx, ry: p.ry })); // encaixe automático pelo mapa do robô
+      const pts = auto.length >= 2 ? auto : (this._rb.calib || []).filter((p) => Number.isFinite(p.px) && Number.isFinite(p.py)).map((p) => { const q = chao(p.px, p.py); return { px: q[0], py: q[1], rx: p.rx, ry: p.ry }; });
+      const c = coHouseCalibrar(pts, 1);
+      if (c) return { ...c, porChao: true, auto: auto.length >= 2, paraRobo: (px, py) => { const q = chao(px, py); return c.paraRobo(q[0], q[1]); } };
+    }
+    return coHouseCalibrar(this._rb.calib, W / H);
+  }
+
+  // Cômodos do Sweet Home na imagem (% ) e no chão (cm), com o número do cômodo no robô
+  _rbComodos() {
+    const sh = this._sh(), cam = this._rbCam();
+    if (!sh?.comodos?.length || !cam || !this._baseWH) return [];
+    const [W, H] = this._baseWH, pr = CoHouseSh3d.projetor(cam, W, H), r2 = (v) => Math.round(v * 100) / 100;
+    return sh.comodos.filter((c) => c.pontos?.length >= 3).map((c) => {
+      const sala = Number(this._rb?.salas?.[c.nome]);
+      return { nome: c.nome, pts: c.pontos.map((q) => { const [x, y] = pr(q[0], q[1], 0); return [r2((x / W) * 100), r2((y / H) * 100)]; }),
+        chao: c.pontos.map((q) => [Math.round(q[0]), Math.round(q[1])]), ...(Number.isFinite(sala) && sala >= 0 ? { sala } : {}) };
+    });
+  }
+
+  _rbHtml() {
+    const r = this._rb;
+    if (!r) return "";
+    const pinos = (Array.isArray(r.calib_chao) && r.calib_chao.length >= 2 ? [] : (r.calib || [])).map((p, i) => {
+      const ok = Number.isFinite(p.px) && Number.isFinite(p.py);
+      const e = Number(r.escala) || 1, x = ok ? p.px : Math.min(98, Math.max(2, Number(r.x) + 2 + 2.5 * e + i * 4)), y = ok ? p.py : Math.min(98, Math.max(4, Number(r.y) - 3 - 3 * e));
+      return `<div class="rb-pin${ok ? "" : " rb-falta"}" data-pin="${i}" style="left:${x}%;top:${y}%" title="Ponto ${i + 1}: arraste até onde o robô parou" role="button" tabindex="0" aria-label="Ponto ${i + 1} da calibração: arraste">${i + 1}</div>`;
+    }).join("");
+    const teste = this._rbTeste ? `<div class="rb-pin teste" style="left:${this._rbTeste.px}%;top:${this._rbTeste.py}%" title="Teste">✓</div>` : "";
+    const pisos = (this._sel === "robo" ? this._rbComodos() : []).map((c) => ({ ...c, pts: c.pts.map((q) => this._rbAj(q[0], q[1])) }));
+    const svg = pisos.length ? `<svg class="rb-pisos" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${pisos.map((c) => `<polygon points="${c.pts.map((q) => q.join(",")).join(" ")}"/>`).join("")}</svg>` +
+      pisos.map((c) => { const [cx, cy] = coCentroPoligono(c.pts); // mesma conta do card (centro pela área)
+        const curto = Number.isFinite(c.sala) ? String(c.sala) : String(c.nome).slice(0, 3);
+        return `<span class="rb-piso-rot" style="left:${cx}%;top:${cy}%" title="${this._e(c.nome)}${Number.isFinite(c.sala) ? ` · nº ${c.sala}` : ""}"><span class="rl">${this._e(c.nome)}${Number.isFinite(c.sala) ? ` · ${c.sala}` : ""}</span><span class="rc">${this._e(curto)}</span></span>`; }).join("") : "";
+    return `${svg}${pinos}${teste}<div class="rb-mk${this._sel === "robo" ? " sel" : ""}" data-robo="1" style="left:${r.x}%;top:${r.y}%;--e:${r.escala || 1}" title="Robô (fica no lugar da base): arraste para mover; o canto amarelo muda o tamanho" tabindex="0" role="button" aria-label="Robô: Enter seleciona, setas movem"><ha-icon icon="mdi:robot-vacuum"></ha-icon><i class="h d" data-canto="esc"></i></div>`;
+  }
+
+  // Rótulos dos cômodos na planta do editor (menu do olho, protótipo N): o nome de cada cômodo do .sh3d, no centro da
+  // área dele, pela MESMA projeção da câmera dos renders que o card usa (GEO-001; com o ajuste fino do robô, quando há).
+  // Vista do editor: não vai para a configuração nem para o card. Com o robô escolhido, os nomes numerados dele já aparecem.
+  _rotulosHtml() {
+    if (!this._rotulos || (this._sel === "robo" && this._rb && !this._rbOculto())) return "";
+    const aj = (q) => (this._rb ? this._rbAj(q[0], q[1]) : q);
+    return this._rbComodos().map((c) => { const [cx, cy] = coCentroPoligono(c.pts.map(aj));
+      return `<span class="rb-piso-rot rot-com" style="left:${cx}%;top:${cy}%" title="${this._e(c.nome)}"><span class="rl">${this._e(c.nome)}</span><span class="rc">${this._e(String(c.nome).slice(0, 3))}</span></span>`; }).join("");
+  }
+
+  // Nomes dos cômodos no editor do robô: se encostam em outro nome ou no robô, descem ou sobem meia linha até caber.
+  // No editor nenhum nome some (é onde se confere a numeração); se não houver lugar, fica no centro, por cima.
+  _rbRotulosSemColisao() {
+    const rots = [...this.shadowRoot.querySelectorAll(".rb-piso-rot")];
+    if (!rots.length) return;
+    rots.forEach((r) => { r.style.removeProperty("--dy"); r.classList.remove("aperto"); });
+    const mk = this.shadowRoot.querySelector(".rb-mk")?.getBoundingClientRect();
+    const postos = mk && mk.width ? [mk] : [];
+    const area = this.shadowRoot.querySelector(".palco-w")?.getBoundingClientRect();
+    const fora = (b) => area && area.height > 0 && (b.top < area.top || b.bottom > area.bottom);
+    const bate = (b) => fora(b) || postos.some((o) => b.left < o.right + 2 && o.left < b.right + 2 && b.top < o.bottom + 2 && o.top < b.bottom + 2);
+    for (const el of rots) {
+      const b = el.getBoundingClientRect(); if (!b.width) continue;
+      const h = b.height + 2;
+      let dy = [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8].map((k) => Math.round(k * h)).find((d) => !bate({ left: b.left, right: b.right, top: b.top + d, bottom: b.bottom + d }));
+      if (dy == null) { // sem lugar (planta pequena): fica só o número do cômodo; o nome está na lista e ao passar o mouse
+        el.classList.add("aperto");
+        const c = el.getBoundingClientRect(), h2 = c.height + 2;
+        dy = [0, 0.6, -0.6, 1.2, -1.2].map((k) => Math.round(k * h2)).find((d) => !bate({ left: c.left, right: c.right, top: c.top + d, bottom: c.bottom + d })) ?? 0;
+        if (dy) el.style.setProperty("--dy", `${dy}px`);
+        postos.push({ left: c.left, right: c.right, top: c.top + dy, bottom: c.bottom + dy }); continue;
+      }
+      if (dy) el.style.setProperty("--dy", `${dy}px`);
+      postos.push({ left: b.left, right: b.right, top: b.top + dy, bottom: b.bottom + dy });
+    }
+  }
+
+  // Robô no editor: Aparelho · Encaixe na planta · Cômodos do robô · (calibração manual, passo a passo) · Na planta · Avançado; ⋮ = importar e tirar
+  _ladoRobo(borda) {
+    const r = this._rb;
+    this._rbCarregarLista();
+    const lista = this._rbLista;
+    const vacuos = Object.keys(this._hass.states).filter((e) => e.startsWith("vacuum."));
+    const opcoes = (lista && lista.length ? lista.map((x) => [x.entidade, `${x.nome} (${x.perfil === "tuya_laser" ? "Tuya laser" : "básico"})`]) : vacuos.map((e) => [e, coNome(this._hass.states[e], e)]));
+    const noCoVacuum = coRoboDoCoVacuum(lista, r.entidade), existe = !!this._hass.states[r.entidade];
+    if (r.entidade && !opcoes.some(([v]) => v === r.entidade)) opcoes.unshift([r.entidade, `${r.entidade} (${!existe ? "não existe no HA" : lista && lista.length ? "fora do Co-Vacuum" : this._hass.states[r.entidade]?.attributes?.friendly_name || "vacuum"})`]);
+    // a casa aponta um robô que existe no HA mas não é o que o Co-Vacuum lista (ex.: o vacuum de origem do LocalTuya):
+    // limpar funciona (o Co-Vacuum aceita), mas bateria, recursos e situação do Co-Vacuum não chegam
+    const dicaCv = r.entidade && existe && !noCoVacuum && lista && lista.length
+      ? `<small class="sub-t">O Co-Vacuum controla este robô como <b>${this._e(lista.map((x) => x.entidade).join(", "))}</b>. Escolha essa entidade para ver bateria e situação do Co-Vacuum; a calibração continua valendo.</small>` : "";
+    const info = coRoboDoCoVacuum(lista, r.entidade);
+    // tudo automático: robô com mapa e sem calibração = calibra sozinho (uma vez por abertura)
+    if ((info?.recursos || []).includes("posicao") && !r.calib_chao && !this._rbAutoTentou) { this._rbAutoTentou = true; setTimeout(() => this._rbCalibrar(true), 0); }
+    const podeArea = !lista || !info || (info.recursos || []).includes("limpar_area");
+    const temMapa = (info?.recursos || []).includes("posicao");
+    const c = this._rbCalibrado(), cam = this._rbCam();
+    const marcados = (r.calib || []).filter((p) => Number.isFinite(p.px)).length;
+    const cal = this._rbCal, prob = cal ? [...cal.juntos.map((j) => `no robô, ${j.comodos.join(" + ")} estão no mesmo cômodo (${j.sala})`),
+      ...cal.repartidos.map((q) => `${q.comodo} está repartido no robô (${q.salas.join(", ")})`)] : [];
+    const manual = podeArea && (this._rbManual ?? (!c?.auto && (!temMapa || !!c)));
+    this._rbManualAgora = manual;
+    const sec = (t, corpo, extra = "") => `<div class="sec"><h4><span>${t}${extra}</span></h4>${corpo}</div>`; // protótipo: seções .sec
+    const msg = this._rbMsg ? `<small role="status" class="${this._rbMsg.erro ? "erro" : "sub-t ok-t"}">${this._e(this._rbMsg.texto)}</small>` : "";
+    const nomeRb = r.entidade ? coNome(this._hass.states[r.entidade], r.entidade) : "Robô aspirador";
+    const mais = `<div class="mais-w"><button class="ib" data-a="item-menu" aria-haspopup="menu" aria-expanded="${!!this._itemMenu}" title="Mais ações" aria-label="Mais ações"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+      ${this._itemMenu ? `<div class="menu mais" role="menu">
+        <label class="mi" role="menuitem"><ha-icon icon="mdi:file-import-outline"></ha-icon><span><b>Importar calibração de um arquivo</b><small>feita no PC ou em outro HA</small></span><input type="file" accept=".json,application/json" data-a="robo-importar" hidden></label>
+        ${c?.auto ? `<button class="mi" role="menuitem" data-a="robo-auto-limpar"><ha-icon icon="mdi:map-marker-multiple-outline"></ha-icon><span><b>Usar os pontos marcados à mão</b><small>no lugar da calibração pelo mapa</small></span></button>` : ""}
+        <button class="mi perigo" role="menuitem" data-a="robo-excluir"><ha-icon icon="mdi:delete-outline"></ha-icon><span><b>${this._rbExcluirConfirma ? "Toque de novo para confirmar" : "Tirar o robô da planta"}</b><small>a calibração sai junto</small></span></button></div>` : ""}</div>`;
+    // encaixe: resumo do estado da calibração
+    const estado = c?.auto ? ["ok", "mdi:check-circle", "Pelo mapa do robô", cal ? `${Object.keys(cal.salas).length} cômodos do robô batem com a planta` : Object.keys(r.salas || {}).length ? `${Object.keys(r.salas).length} cômodos do robô batem com a planta` : "calibrado"]
+      : c ? ["ok", "mdi:check-circle", `Pontos à mão · ${marcados}`, marcados >= 3 ? `diferença média de ${Math.round(c.erro)} unidades do robô` : "2 pontos: dá para melhorar com o 3º"]
+      : ["am", "mdi:alert-circle-outline", "Ainda não calibrado", temMapa ? "o mapa do robô encaixa a planta sozinho" : "marque 2 ou 3 pontos à mão"];
+    const encaixe = podeArea && cam ? sec("Encaixe na planta", `
+      <div class="ok-box ${estado[0]}"><ha-icon icon="${estado[1]}"></ha-icon><span><b>${estado[2]}</b><small>${this._e(estado[3])}</small></span></div>
+      ${cal?.duvida ? `<small class="erro">A planta é quase simétrica e o encaixe ficou em dúvida: confira se o robô aparece no lugar certo durante uma limpeza. Se não, faça uma limpeza completa e calibre de novo.</small>` : ""}
+      ${temMapa ? "" : `<small class="sub-t">Para calibrar sozinho, o <b>Co-Vacuum</b> precisa do mapa conectado (Co-Vacuum › Configurar › Conectar o mapa).</small>`}
+      <div class="bts2">${c ? `<button class="bt" data-a="robo-testar" title="Você toca num lugar da planta e o robô limpa um quadrado de ~1,5 m ali">${this._marcando === "teste" ? "Toque na planta…" : "Testar num ponto"}</button>` : ""}
+        ${temMapa ? `<button class="bt${c?.auto ? "" : " pri"}" data-a="robo-calibrar" ${this._rbOcupado ? "disabled" : ""}>${c?.auto ? "Calibrar de novo" : "Calibrar pelo mapa"}</button>` : ""}</div>
+      ${manual ? "" : `<div class="lnk">Não encaixou? <a data-a="rb-manual">Marcar pontos à mão</a></div>`}
+      ${manual ? "" : msg}`, ` <span class="tag ${estado[0]}">${c ? "calibrado" : "falta"}</span>`) : "";
+    // cômodos do robô: nome na planta × número no robô (correção) e divisões que não batem
+    const pisos = this._rbComodos();
+    const comodos = pisos.length || prob.length ? sec("Cômodos do robô", `
+      ${pisos.length && !this._rbCorrigir ? pisos.map((x) => { const p0 = prob.find((t) => t.includes(x.nome)); return `<div class="cm${p0 ? " aviso" : ""}" title="${this._e(p0 || "")}"><span>${this._e(x.nome)}</span><small>${p0 ? "divisão diferente" : Number.isFinite(x.sala) ? `nº ${x.sala}` : "sem número"}</small></div>`; }).join("") : ""}
+      ${pisos.length && this._rbCorrigir ? `<div class="rb-salas">${pisos.map((x) => `<label class="cm${prob.some((t) => t.includes(x.nome)) ? " aviso" : ""}"><span title="${this._e(x.nome)}">${this._e(x.nome)}</span><small>nº</small><input type="number" min="0" max="255" step="1" data-a="robo-sala" data-c="${this._e(x.nome)}" value="${Number.isFinite(x.sala) ? x.sala : ""}" placeholder="—" aria-label="Número de ${this._e(x.nome)} no robô"></label>`).join("")}</div>
+        <small class="sub-t">A calibração preenche os números. Mude só se "Limpar cômodo" mandar o robô para o cômodo errado.</small>` : ""}
+      ${pisos.length ? `<div class="lnk"><a data-a="robo-corrigir">${this._rbCorrigir ? "Pronto" : "Corrigir números à mão"}</a></div>` : ""}
+      ${prob.length ? `<small class="sub-t aviso-t">As divisões do robô não batem com a planta:<br>• ${prob.map((t) => this._e(t)).join("<br>• ")}</small>
+        <div class="bts2"><button class="bt pri" data-a="robo-divisoes" ${this._rbOcupado ? "disabled" : ""}>${this._rbDivConfirma ? "Toque de novo para confirmar" : "Ajustar as divisões pela planta"}</button></div>
+        <small class="sub-t">Corta e junta os cômodos <b>no robô</b> (o app da marca também muda), um passo por vez, conferindo pelo mapa. O robô não anda.</small>
+        <label class="op chk-l"><input type="checkbox" data-a="robo-div-nomes" ${this._rbDivNomes ? "checked" : ""}>Dar aos cômodos do robô os nomes da planta (senão ficam "room1", "room2"…)</label>` : cal ? `<small class="sub-t ok-t">✓ As divisões do robô batem com a planta.</small>` : ""}
+      ${this._rbDivLog?.length ? `<div class="rb-log" role="log" aria-live="polite">${this._rbDivLog.map((t) => `<small class="sub-t">${this._e(t)}</small>`).join("")}</div>` : ""}`, ` <a>${pisos.length}</a>`) : "";
+    // calibração manual, passo a passo (os mesmos pontos, comandos e marcação de hoje)
+    const passo = (p, i) => {
+      const ok = Number.isFinite(p.px), at = this._marcando === i || (!ok && (r.calib || []).findIndex((q) => !Number.isFinite(q.px)) === i);
+      return `<div class="pas${ok ? " ok" : ""}${at && !ok ? " at" : ""}">
+        <i>${ok ? '<ha-icon icon="mdi:check"></ha-icon>' : i + 1}</i>
+        <div><b>Ponto ${i + 1}${i === 2 ? " <small>(opcional, mais preciso)</small>" : ""}</b>
+          <small>${ok ? "marcado na planta" : this._marcando === i ? "toque no lugar da planta onde o robô parou" : "Limpar aqui e, quando ele parar, marque o centro na planta"}</small>
+          <div class="xy"><label><small>X</small><input type="number" step="1" data-a="robo-coord" data-i="${i}" data-c="rx" value="${Number(p.rx) || 0}"></label>
+            <label><small>Y</small><input type="number" step="1" data-a="robo-coord" data-i="${i}" data-c="ry" value="${Number(p.ry) || 0}"></label></div>
+          <div class="pbt"><button class="bt neu mini" data-a="robo-ir" data-i="${i}" ${r.entidade ? "" : "disabled"} title="O robô vai até este ponto e limpa um quadrado de ~1,5 m em volta">Limpar aqui</button>
+            <button class="bt ${ok ? "neu" : "pri"} mini" data-a="robo-marcar" data-i="${i}">${this._marcando === i ? "Toque na planta…" : ok ? "Remarcar" : "Marcar na planta"}</button></div></div></div>`;
+    };
+    const manualHtml = !podeArea ? sec("Área e ponto", `<small class="sub-t">Este robô (perfil básico) não aceita área nem ponto: só situação e botões.</small>`)
+      : manual || !cam ? sec("Calibração manual", `
+        <small class="sub-t">Para cada ponto, o robô vai até lá e limpa um quadrado de ~1,5 m; você marca o centro dele na planta (ou arrasta o número roxo). Vale o centro, não o quadrado.</small>
+        <label class="op chk-l"><input type="checkbox" data-a="robo-ver-todos" ${this._rbVerTodos ? "checked" : ""}>Mostrar os outros botões na planta (para usar de referência)</label>
+        <div class="passos">${(r.calib || []).map(passo).join("")}</div>
+        <small class="sub-t ${c ? "ok-t" : ""}">${c ? `✓ Calibrado com ${marcados} pontos.` : `Faltam ${Math.max(0, 2 - marcados)} ${2 - marcados === 1 ? "ponto" : "pontos"}.`}</small>
+        ${!cam && c ? `<div class="bts2"><button class="bt neu" data-a="robo-testar">${this._marcando === "teste" ? "Toque na planta…" : "Testar num ponto"}</button></div>` : ""}
+        <div class="bts2"><button class="bt neu mini" data-a="robo-calib-limpar">Recomeçar a calibração</button></div>
+        ${msg}`, cam ? ` <button class="link" data-a="rb-manual">fechar</button>` : "") : "";
+    const a3 = cam ? (() => {
+      const a = this._rbAj3d(), sl = (k, min, max, ps, v, rot) => `<label class="rb-aj"><span>${rot}</span><input type="range" min="${min}" max="${max}" step="${ps}" value="${v}" data-a="robo-aj3d" data-c="${k}"><b>${k.startsWith("s") ? `${Math.round(v * 100)}%` : `${v > 0 ? "+" : ""}${v.toFixed(1)}`}</b></label>`;
+      return `<details class="rb-reserva"><summary>Ajuste manual do 3D</summary>
+        <small class="sub-t">Normalmente não precisa: o Co-House calcula tudo do Sweet Home. Quando usar: a imagem 3D foi editada depois (cortada ou esticada); mova e estique até os contornos azuis encaixarem nas paredes.</small>
+        ${sl("dx", -10, 10, 0.1, a.dx, "Esquerda / direita")}${sl("dy", -10, 10, 0.1, a.dy, "Subir / descer")}${sl("sx", 0.85, 1.15, 0.005, a.sx, "Esticar na largura")}${sl("sy", 0.85, 1.15, 0.005, a.sy, "Esticar na altura")}
+        <div class="bts2"><button class="bt neu mini" data-a="robo-aj3d-zerar">Voltar ao original</button></div></details>`;
+    })() : "";
+    return `<aside class="lado robo-ed">${borda}
+      <div class="cab"><span class="av rb"><ha-icon icon="mdi:robot-vacuum"></ha-icon></span><div class="nm"><h3 title="${this._e(r.entidade || "")}">${this._e(nomeRb)}</h3><small class="sub-t">${this._e([r.entidade ? "robô aspirador" : "escolha o robô", (r.entidade ? coTextoRobo(this._hass.states, r.entidade).toLowerCase() : ""), (() => { const b = this._hass.states[r.entidade]?.attributes?.battery_level; return b != null ? `${Math.round(b)}%` : ""; })()].filter(Boolean).join(" · "))}</small></div>${mais}</div>
+      ${sec("Aparelho", `<select data-a="robo" data-c="entidade" aria-label="Robô"><option value="">— escolha —</option>${opcoes.map(([v, t]) => `<option value="${this._e(v)}" ${r.entidade === v ? "selected" : ""}>${this._e(t)}</option>`).join("")}</select>
+        ${r.entidade ? `<small class="sub-t ent-id">Entidade: ${this._e(r.entidade)}</small>` : ""}
+        ${lista === null ? `<small class="sub-t">Para limpar cômodo, área e ponto, instale a integração <b>Co-Vacuum</b>. Sem ela, só aparecem a situação e os botões.</small>` : dicaCv}`)}
+      ${encaixe}${manual || !cam ? manualHtml : ""}${comodos}
+      ${sec("Na planta", `${this._rbBaseHtml()}<div class="dica">${Array.isArray(r.base_chao) ? "Posição arrastada: marcada na vista de cima (Avançado)." : "Posição arrastada: arraste o ícone na planta; o canto amarelo muda o tamanho"} · ${Math.round((r.escala || 1) * 100)}%</div>
+        <div class="lbl">Suavidade do movimento</div><div style="display:flex;align-items:center;gap:10px"><input type="range" min="0" max="5" step="1" value="${r.vivo_suave ?? 2}" data-a="robo-vivo" data-c="vivo_suave" style="flex:1" aria-label="Suavidade do movimento"><b style="font-size:12.5px;font-weight:500">${["0 · tempo real", "1 · segue de perto", "2 · suave", "3", "4", "5 · bem macio"][r.vivo_suave ?? 2]}</b></div>
+        <label class="chk"><input type="checkbox" data-a="robo-vivo" data-c="vivo_prever" ${r.vivo_prever ? "checked" : ""}> Adivinhar o caminho entre uma posição e outra <small class="sub-t">mais fluido, pode errar nas curvas</small></label>`)}
+      ${(() => { const im = this._cfgTrabalho().imagens || {}, f = this._folgaRobo(), velha = im.mascara_piso && (im.mascara_folga ?? ROBO_ALTURA_PADRAO) !== f;
+        return sec("Altura do robô", `<div class="linha"><label><small>Altura (cm)</small><input type="number" min="1" max="60" step="0.5" inputmode="decimal" data-a="robo-alt" data-c="altura_cm" value="${this._e(String(r.altura_cm ?? ROBO_ALTURA_PADRAO))}"></label>
+          <label><small>Margem de segurança (cm)</small><input type="number" min="0" max="20" step="0.5" inputmode="decimal" data-a="robo-alt" data-c="margem_cm" value="${this._e(String(r.margem_cm ?? ROBO_MARGEM_PADRAO))}"></label></div>
+          <small class="sub-t">O verde dos cômodos passa embaixo de móvel suspenso a mais de ${f} cm do chão (rack, bancada, armário). É o piso livre do projeto, não o mapa do robô.</small>
+          ${velha ? `<p class="erro">A máscara foi feita para ${this._e(String(im.mascara_folga ?? ROBO_ALTURA_PADRAO))} cm. <button class="bt neu mini" data-a="passo" data-p="1">Gerar de novo no Projeto 3D</button></p>` : ""}`); })()}
+      <div class="sec${this._rbAjustes ? "" : " fech"}"><h4 data-a="robo-avanc" style="cursor:pointer">Avançado <span class="v">vista de cima, 3D, botão da base ${this._rbAjustes ? "▾" : "›"}</span></h4>${this._rbAjustes ? `
+        ${cam ? `<label class="lig-c"><span>Foto vista de cima</span><select data-a="robo" data-c="vista_cima">
+          <option value="">${this._cfgTrabalho().imagens?.cima ? "Automática (a gerada no Projeto 3D)" : "— planta desenhada (sem foto) —"}</option>${(this._imgs || []).map((im) => `<option value="${this._e(im.arquivo)}" ${r.vista_cima === im.arquivo ? "selected" : ""}>${this._e(im.arquivo)}</option>`).join("")}</select></label>
+          <small class="sub-t">Aparece ao desenhar uma área. É gerada sozinha ao importar o Sweet Home; aqui é só para trocar.</small>
+          <div class="bts2"><button class="bt${this._rbAjustaBase ? " pri" : ""}" data-a="robo-ajusta-base">${this._rbAjustaBase ? "✓ Voltar para a planta 3D" : "Ajustar a base na vista de cima"}</button></div>` : ""}
+        <div class="sub">${this._campoBusca(`data-a="robo" data-c="voltar"`, r.voltar || "", "Botão de voltar à base (opcional)", ["switch", "button", "input_button", "script"])}
+          <small class="sub-t">Vazio = comando padrão do robô. Se o "voltar" é um interruptor separado (ex.: pelo LocalTuya), escolha aqui.</small></div>
+        ${a3}` : ""}</div>
+    </aside>`;
+  }
+
+  async _rbIr(rx, ry, px, py) {
+    try {
+      await this._hass.callService("co_vacuum", "go_to", { entity_id: this._rb.entidade, x: Math.round(rx), y: Math.round(ry) });
+      this._rbMsg = { texto: px === undefined ? `Enviado: limpar aqui (${Math.round(rx)}, ${Math.round(ry)}). Ele limpa um quadrado de ~1,5 m em volta do ponto: marque na planta o centro desse quadrado. Se ele estava voltando à base, mande de novo quando chegar.`
+        : "Enviado. Veja se o quadrado que ele limpa fica em volta de onde você tocou (marcador ✓)." };
+    } catch (e) {
+      this._rbMsg = { erro: true, texto: this._erroTexto(e, "O robô não respondeu.", "co_vacuum") };
+    }
+    this._render();
+  }
+
+  async _acaoRobo(a, el) {
+    if (a === "novo-robo") {
+      this._rbCarregarLista();
+      const primeiro = (this._rbLista || [])[0]?.entidade || Object.keys(this._hass.states).find((e) => e.startsWith("vacuum.")) || "";
+      this._rb = { entidade: primeiro, x: 50, y: 50, calib: this._rbPadraoCalib(), areas: [] };
+      this._sel = "robo";
+      this._render();
+      return true;
+    }
+    if (!this._rb) return false;
+    if (a === "robo-base") { // origem da posição da base: do mapa do robô (automática, padrão) ou a arrastada (manual)
+      if (el.dataset.v === "manual") this._rb.base_origem = "manual"; else delete this._rb.base_origem;
+      this._render();
+      return true;
+    }
+    if (a === "robo-vivo") {
+      if (el.type === "checkbox") { if (el.checked) this._rb.vivo_prever = true; else delete this._rb.vivo_prever; }
+      else { const v = Math.round(parseFloat(el.value)); if (v >= 0 && v <= 5 && v !== 2) this._rb[el.dataset.c] = v; else delete this._rb[el.dataset.c]; }
+      this._render();
+      return true;
+    }
+    if (a === "robo-alt") { // altura e margem do robô (cm): número dentro de limites; vazio = padrão
+      const v = parseFloat(String(el.value).replace(",", ".")), [mi, ma] = el.dataset.c === "altura_cm" ? [1, 60] : [0, 20];
+      if (Number.isFinite(v)) this._rb[el.dataset.c] = Math.min(ma, Math.max(mi, Math.round(v * 10) / 10)); else delete this._rb[el.dataset.c];
+      this._render();
+      return true;
+    }
+    if (a === "robo") {
+      const v = String(el.value || "").trim();
+      if (v) this._rb[el.dataset.c] = v; else delete this._rb[el.dataset.c];
+      this._render();
+      return true;
+    }
+    if (a === "robo-coord") {
+      const p = this._rb.calib[+el.dataset.i], v = Math.round(parseFloat(String(el.value).replace(",", ".")));
+      if (p) p[el.dataset.c] = Number.isFinite(v) ? Math.max(-32767, Math.min(32767, v)) : 0;
+      this._render();
+      return true;
+    }
+    if (a === "robo-marcar" || a === "robo-testar") {
+      const alvo = a === "robo-testar" ? "teste" : +el.dataset.i;
+      this._marcando = this._marcando === alvo ? null : alvo;
+      this._render();
+      return true;
+    }
+    if (a === "robo-ir") {
+      const p = this._rb.calib[+el.dataset.i];
+      if (p) await this._rbIr(p.rx, p.ry);
+      return true; // não muda a configuração: o desfazer ignora
+    }
+    if (a === "robo-sala") {
+      const v = parseInt(el.value, 10), salas = this._rb.salas = { ...(this._rb.salas || {}) };
+      if (Number.isFinite(v) && v >= 0 && v <= 255) salas[el.dataset.c] = v; else delete salas[el.dataset.c];
+      this._render();
+      return true;
+    }
+    if (a === "robo-importar") { // arquivo gerado no PC a partir do mapa do robô: calibração pelo chão + números dos cômodos
+      const f = el.files?.[0];
+      if (!f) return true;
+      try {
+        const d = JSON.parse(await f.text());
+        const pts = (Array.isArray(d.calib_chao) ? d.calib_chao : []).filter((p) => p && [p.x, p.y, p.rx, p.ry].every((v) => Number.isFinite(Number(v))))
+          .map((p) => ({ x: Math.round(Number(p.x) * 10) / 10, y: Math.round(Number(p.y) * 10) / 10, rx: Math.round(Number(p.rx)), ry: Math.round(Number(p.ry)) }));
+        if (pts.length < 2) throw new Error("o arquivo não tem a calibração (calib_chao)");
+        const nomes = new Set(this._rbComodos().map((c) => c.nome));
+        const salas = Object.fromEntries(Object.entries(d.salas || {}).filter(([n, v]) => nomes.has(n) && Number.isInteger(v) && v >= 0 && v <= 255));
+        const fora = Object.keys(d.salas || {}).filter((n) => !nomes.has(n));
+        this._rb.calib_chao = pts;
+        this._rb.salas = { ...(this._rb.salas || {}), ...salas };
+        this._rbMsg = { texto: `✓ Importado: calibração automática (${pts.length} pontos) e ${Object.keys(salas).length} cômodos.${fora.length ? ` Sem par na planta: ${fora.join(", ")}.` : ""} Toque em Salvar.` };
+      } catch (e) {
+        this._rbMsg = { erro: true, texto: `Não consegui ler o arquivo: ${this._erroTexto(e, "ele não parece uma calibração do Co-House.")}` };
+      }
+      el.value = "";
+      this._render();
+      return true;
+    }
+    if (a === "robo-aj3d") {
+      const v = parseFloat(el.value), aj = this._rb.ajuste3d = { ...this._rbAj3d() };
+      if (Number.isFinite(v)) aj[el.dataset.c] = v;
+      this._render();
+      return true;
+    }
+    if (a === "robo-aj3d-zerar") { delete this._rb.ajuste3d; this._render(); return true; }
+    if (a === "robo-calibrar") { this._rbCalibrar(); return true; }
+    if (a === "robo-div-nomes") { this._rbDivNomes = !!el.checked; return true; }
+    if (a === "robo-divisoes") {
+      if (!this._rbDivConfirma) { this._rbDivConfirma = true; this._render(); return true; }
+      this._rbDivConfirma = false; this._rbDivisoes(); return true;
+    }
+    if (a === "robo-auto-limpar") { delete this._rb.calib_chao; this._rbMsg = { texto: "Voltou a usar os pontos marcados à mão." }; this._render(); return true; }
+    if (a === "robo-corrigir") { this._rbCorrigir = !this._rbCorrigir; this._render(); return true; }
+    if (a === "robo-avanc") { this._rbAjustes = !this._rbAjustes; this._render(); return true; }
+    if (a === "robo-ajusta-base") { this._rbAjustaBase = !this._rbAjustaBase; this._marcando = null; this._render(); return true; }
+    if (a === "robo-ver-todos") { this._rbVerTodos = !!el.checked; this._render(); return true; }
+    if (a === "robo-calib-limpar") { this._rb.calib = this._rbPadraoCalib(); this._rbTeste = null; this._marcando = null; this._render(); return true; }
+    if (a === "robo-excluir" && !this._rbExcluirConfirma) { this._rbExcluirConfirma = true; this._render(); return true; }
+    if (a === "robo-excluir") { this._rbExcluirConfirma = false; this._rb = null; this._sel = null; this._marcando = null; this._render(); return true; }
+    return false;
+  }
+
+  // O que vai para a configuração (pontos sem marcação ficam de fora; áreas guardadas na planta vão junto)
+  // Escolha de texto das luzes acesas (a mesma regra do card: _luzTextos); sem escolha, o texto do botão já escrito vale
+  _luzModos(o = {}) {
+    const ok = (m) => ["padrao", "proprio", "simbolo"].includes(m);
+    return { mc: ok(o.modo_contador) ? o.modo_contador : "padrao", mb: ok(o.modo_botao) ? o.modo_botao : (String(o.texto_botao || "").trim() ? "proprio" : "padrao") };
+  }
+
+  // Prévia da faixa de cima do card (13/12/2026), no lugar em que ela fica na tela inicial. Os indicadores "No resumo"
+  // aparecem aqui (tocar seleciona); saudação, luzes, robô e engrenagem aparecem apagados, só de referência. Não arrasta.
+  _faixaPrevia(alto = false) {
+    const ex = this._extras || {}, ilha = ex.visual?.resumo === "ilha";
+    const ic = (n) => `<ha-icon icon="mdi:${n}"></ha-icon>`;
+    const meds = this._meds.filter((m) => m.onde !== "lugar").map((m) => {
+      const pv = this._previaIndicador(m), k = `med:${m.id}`;
+      return `<button class="fp-med${this._sel === k ? " sel" : ""}${this._piscando(k) ? " pisca" : ""}" data-a="sel" data-k="${this._e(k)}" title="${this._e(m.nome || "Indicador")}: tocar para configurar">${pv.emoji ? `<span aria-hidden="true">${this._e(pv.emoji)}</span>` : ic(String(pv.icone).replace(/^mdi:/, ""))}<span>${this._e(pv.txt || m.nome || "Indicador")}</span></button>`;
+    }).join("");
+    const sau = ex.saudacao?.mostrar ? `<button class="fp-ref${this._sel === "ex:saudacao" ? " sel" : ""}" data-a="sel" data-k="ex:saudacao" title="Hora e saudação: tocar para configurar">${ic("weather-sunny")}<span class="fp-t">Hora e saudação</span></button>` : "";
+    const luzes = ex.luzes?.mostrar ? `<button class="fp-ref${this._sel === "ex:luzes" ? " sel" : ""}" data-a="sel" data-k="ex:luzes" title="Luzes acesas: tocar para configurar">${ic("lightbulb-group")}<span class="fp-t">Luzes acesas</span></button>` : "";
+    const robo = this._rb && !this._rbOculto() ? `<span class="fp-ref">${ic("robot-vacuum")}</span>` : "";
+    const lados = ilha ? `<div class="fp-g">${sau}${luzes}${meds}${robo}<span class="fp-ref">${ic("cog-outline")}</span></div>`
+      : `<div class="fp-g">${sau}</div><div class="fp-g">${luzes}</div><div class="fp-g">${meds}${robo}<span class="fp-ref">${ic("cog-outline")}</span></div>`;
+    return `<div class="faixa-prev${ilha ? " ilha" : ""}${alto ? " fp-alto" : ""}" aria-label="Prévia da faixa de cima do card">${lados}</div>`;
+  }
+
+  // Item recém-adicionado (13/12/2026): pisca no meio da planta até ser movido (arrastar ou setas). Só na tela do editor.
+  _posItem(chave) {
+    if (String(chave).startsWith("med:")) { const m = this._meds.find((x) => `med:${x.id}` === chave); return m ? `${m.x},${m.y}` : null; }
+    const b = this._botoes[chave]; return b ? `${b.x},${b.y}` : null;
+  }
+  _marcarNovo(chave) { this._novo = { chave, pos: this._posItem(chave) }; }
+  _piscando(chave) {
+    if (!this._novo || this._novo.chave !== chave) return false;
+    if (this._posItem(chave) !== this._novo.pos) { this._novo = null; return false; } // moveu: para de piscar
+    return true;
+  }
+
+  // Robô escondido pelo olhinho (robo.mostrar: false): some da planta (robô, base, rota); calibração e áreas ficam guardadas
+  _rbOculto() { return this._rb?.mostrar === false; }
+
+  _rbParaSalvar() {
+    const r = this._rb, n = (v) => Math.round(Number(v) * 100) / 100;
+    return { entidade: r.entidade, ...(r.mostrar === false ? { mostrar: false } : {}), x: n(r.x), y: n(r.y), ...(r.vista_cima ? { vista_cima: r.vista_cima } : {}), ...(Array.isArray(r.base_chao) ? { base_chao: r.base_chao } : {}), ...(r.base_origem === "manual" ? { base_origem: "manual" } : {}), ...(r.escala && r.escala !== 1 ? { escala: n(r.escala) } : {}), ...(r.voltar ? { voltar: r.voltar } : {}),
+      calib: (r.calib || []).map((p) => ({ rx: Math.round(Number(p.rx) || 0), ry: Math.round(Number(p.ry) || 0),
+        ...(Number.isFinite(p.px) ? { px: n(p.px), py: n(p.py) } : {}) })),
+      areas: (r.areas || []).filter((a) => a && a.id),
+      ...(r.salas && Object.keys(r.salas).length ? { salas: r.salas } : {}),
+      ...(Array.isArray(r.calib_chao) && r.calib_chao.length >= 2 ? { calib_chao: r.calib_chao } : {}),
+      ...(r.ajuste3d && ["sx", "sy", "dx", "dy"].some((k) => Number(r.ajuste3d[k]) !== (k[0] === "s" ? 1 : 0)) ? { ajuste3d: (({ sx, sy, dx, dy }) => ({ sx: n(sx || 1), sy: n(sy || 1), dx: n(dx || 0), dy: n(dy || 0) }))(r.ajuste3d) } : {}),
+      ...(this._rbCam() && this._baseWH ? { cam: (({ x, y, z, yaw, pitch, fov }) => ({ x, y, z, yaw, pitch, fov }))(this._rbCam()), wh: this._baseWH, comodos: this._rbComodos() } : {}) };
   }
 
   _botao(chave) {
@@ -1314,14 +2852,28 @@ class CoHousePanel extends HTMLElement {
     const caixa = this.shadowRoot.querySelector(".p4");
     if (!caixa) return;
     const r2 = (v) => Math.round(v * 100) / 100;
+    // Teclado: Enter/Espaço seleciona; setas movem 0,5% (Shift: 2%); cada toque entra no Desfazer
+    const teclado = (el, alvo, chave) => el.addEventListener("keydown", (ev) => {
+      const passo = ev.shiftKey ? 2 : 0.5;
+      const d = { ArrowLeft: [-passo, 0], ArrowRight: [passo, 0], ArrowUp: [0, -passo], ArrowDown: [0, passo] }[ev.key];
+      if (!d) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); this._sel = chave; this._render(); // o foco volta para o mesmo objeto (as setas seguem valendo)
+        const k = ["chave", "extra", "med", "robo"].find((x) => el.dataset[x] !== undefined);
+        if (k) this.shadowRoot.querySelector(`.p4 [data-${k}="${CSS.escape(el.dataset[k])}"]`)?.focus(); } return; }
+      ev.preventDefault();
+      const antes = this._estadoPlanta(), o = alvo();
+      if (!o) return;
+      o.x = r2(lim(o.x + d[0])); o.y = r2(lim(o.y + d[1]));
+      el.style.left = `${o.x}%`; el.style.top = `${o.y}%`;
+      this._empilhar(antes);
+    });
     const lim = (v) => r2(Math.min(100, Math.max(0, v)));
     // quadro do lado: a borda esquerda alarga / estreita (fica lembrado neste navegador)
-    const borda = this.shadowRoot.querySelector(".lado-borda"), grade = this.shadowRoot.querySelector(".grade4");
+    const borda = this.shadowRoot.querySelector(".lado-borda"), grade = this.shadowRoot.querySelector(".corpo");
     if (borda && grade) borda.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
       const w0 = this._ladoW, x0 = ev.clientX;
       borda.setPointerCapture(ev.pointerId);
-      const mover = (e) => { this._ladoW = Math.round(Math.min(760, Math.max(320, w0 - (e.clientX - x0)))); grade.style.setProperty("--lado-w", `${this._ladoW}px`); };
+      const mover = (e) => { this._ladoW = Math.round(Math.min(760, Math.max(320, w0 - (e.clientX - x0)))); grade.style.setProperty("--insp", `${this._ladoW}px`); };
       borda.addEventListener("pointermove", mover);
       borda.addEventListener("pointerup", () => {
         borda.removeEventListener("pointermove", mover);
@@ -1339,7 +2891,7 @@ class CoHousePanel extends HTMLElement {
       let moveu = false;
       const mover = (e) => {
         moveu = true;
-        if (esc) obj.escala = r2(Math.min(3, Math.max(0.5, (ini.e * Math.hypot(e.clientX - cx, e.clientY - cy)) / ini.d)));
+        if (esc) obj.escala = r2(Math.min(3, Math.max(this._meds.includes(obj) ? 0.3 : 0.5, (ini.e * Math.hypot(e.clientX - cx, e.clientY - cy)) / ini.d)));
         else if (modo === "girar") { // a bolinha fica em cima: 0° = em pé; encosta nos múltiplos de 45°
           let a = Math.round((Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI + 90);
           if (a > 180) a -= 360;
@@ -1354,6 +2906,59 @@ class CoHousePanel extends HTMLElement {
       el.addEventListener("pointerup", solta, { once: true });
       el.addEventListener("pointercancel", solta, { once: true });
     });
+    if (this._marcando != null && this._rb) caixa.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const b = caixa.getBoundingClientRect(), px = lim(((ev.clientX - b.left) / b.width) * 100), py = lim(((ev.clientY - b.top) / b.height) * 100);
+      const m = this._marcando;
+      this._marcando = null;
+      if (m === "teste") {
+        const c = this._rbCalibrado();
+        if (c) { const [rx, ry] = c.paraRobo(px, py); this._rbTeste = { px, py }; this._rbIr(rx, ry, px, py); }
+        return;
+      }
+      const antes = this._estadoPlanta(), p = this._rb.calib[m];
+      if (p) { p.px = px; p.py = py; this._rbMsg = null; }
+      this._empilhar(antes);
+      this._render();
+    }, { capture: true });
+    caixa.querySelectorAll(".rb-pin[data-pin]").forEach((pin) => pin.addEventListener("pointerdown", (ev) => {
+      if (this._marcando != null) return; // no modo "toque na planta" quem manda é o toque
+      ev.preventDefault(); ev.stopPropagation();
+      const p = this._rb?.calib?.[+pin.dataset.pin];
+      if (!p) return;
+      const antes = this._estadoPlanta(), r = caixa.getBoundingClientRect();
+      const ini = { x: parseFloat(pin.style.left), y: parseFloat(pin.style.top), px: ev.clientX, py: ev.clientY };
+      pin.setPointerCapture(ev.pointerId);
+      pin.classList.add("arrastando");
+      let moveu = false;
+      const mover = (e) => {
+        moveu = true;
+        p.px = lim(ini.x + ((e.clientX - ini.px) / r.width) * 100); p.py = lim(ini.y + ((e.clientY - ini.py) / r.height) * 100);
+        pin.style.left = `${p.px}%`; pin.style.top = `${p.py}%`; pin.classList.remove("rb-falta");
+      };
+      const solta = () => { pin.removeEventListener("pointermove", mover); if (moveu) { this._rbMsg = null; this._empilhar(antes); } this._render(); };
+      pin.addEventListener("pointermove", mover);
+      pin.addEventListener("pointerup", solta, { once: true });
+      pin.addEventListener("pointercancel", solta, { once: true });
+    }));
+    const cimaSvg = this.shadowRoot.querySelector(".rb-cima-svg"), C = cimaSvg && this._rbCima();
+    if (cimaSvg && C) {
+      const ponto = cimaSvg.querySelector(".rb-cima-base");
+      const chao = (e) => { const m = cimaSvg.getScreenCTM(); if (!m) return null; const pt = cimaSvg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const q = pt.matrixTransform(m.inverse()); return [q.x, q.y]; };
+      cimaSvg.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        const antes = this._estadoPlanta();
+        cimaSvg.setPointerCapture(ev.pointerId);
+        const mover = (e) => { const q = chao(e); if (!q) return; ponto.setAttribute("transform", `translate(${q[0].toFixed(1)} ${q[1].toFixed(1)})`); const f = C.Ti(q[0], q[1]); this._rb.base_chao = [Math.round(f[0]), Math.round(f[1])]; };
+        mover(ev);
+        cimaSvg.addEventListener("pointermove", mover);
+        const fim = () => { cimaSvg.removeEventListener("pointermove", mover); this._empilhar(antes); this._render(); };
+        cimaSvg.addEventListener("pointerup", fim, { once: true });
+        cimaSvg.addEventListener("pointercancel", fim, { once: true });
+      });
+    }
+    const rbEl = caixa.querySelector(".rb-mk");
+    if (rbEl && this._rb) livre(rbEl, this._rb, (moveu) => { if (moveu || this._sel !== "robo") { this._sel = "robo"; this._render(); } });
     caixa.querySelectorAll(".mk-ex").forEach((el) => livre(el, this._extras[el.dataset.extra], (moveu) => {
       const k = `ex:${el.dataset.extra}`;
       if (moveu || this._sel !== k) { this._sel = k; this._render(); }
@@ -1367,7 +2972,7 @@ class CoHousePanel extends HTMLElement {
     if (pick && this._sel) {
       pick.hass = this._hass;
       pick.value = this._gerado.lista.find((x) => x.chave === this._sel)?.icon || "";
-      pick.addEventListener("value-changed", (ev) => { this._botao(this._sel).icon = ev.detail?.value || ""; this._render(); });
+      pick.addEventListener("value-changed", (ev) => { const antes = this._estadoPlanta(); this._botao(this._sel).icon = ev.detail?.value || ""; this._render(); this._empilhar(antes); });
     }
     const area = this.shadowRoot.querySelector("textarea.modelo");
     if (area) {
@@ -1403,14 +3008,17 @@ class CoHousePanel extends HTMLElement {
         this._sel = chave;
         caixa.querySelectorAll(".sel").forEach((x) => x.classList.remove("sel"));
         el.classList.add("sel");
-        const r = caixa.getBoundingClientRect(), b = this._botao(chave), ini = { ...b, px: ev.clientX, py: ev.clientY };
-        const g = this._gerado.lista.find((x) => x.chave === chave);
-        ini.w = b.w ?? g.w; ini.h = b.h ?? g.h;
+        // o ajuste do botão só nasce se ele for arrastado (tocar para selecionar não muda a planta)
+        const g = this._gerado.lista.find((x) => x.chave === chave), b0 = this._botoes[chave] || {};
+        const r = caixa.getBoundingClientRect(), ini = { ...b0, x: b0.x ?? g.x, y: b0.y ?? g.y, px: ev.clientX, py: ev.clientY };
+        ini.w = b0.w ?? g.w; ini.h = b0.h ?? g.h;
+        let b = null;
         el.setPointerCapture(ev.pointerId);
         el.classList.add("arrastando");
         let moveu = false;
         const mover = (e) => {
           moveu = true;
+          b = b || this._botao(chave);
           const dx = ((e.clientX - ini.px) / r.width) * 100, dy = ((e.clientY - ini.py) / r.height) * 100;
           if (!canto) {
             b.x = lim(ini.x + dx); b.y = lim(ini.y + dy);
@@ -1436,42 +3044,120 @@ class CoHousePanel extends HTMLElement {
         el.addEventListener("pointerup", solta, { once: true });
         el.addEventListener("pointercancel", solta, { once: true });
       });
-      el.addEventListener("keydown", (ev) => {
-        const d = { ArrowLeft: [-0.5, 0], ArrowRight: [0.5, 0], ArrowUp: [0, -0.5], ArrowDown: [0, 0.5] }[ev.key];
-        if (!d) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); this._sel = el.dataset.chave; this._render(); } return; }
-        ev.preventDefault();
-        const b = this._botao(el.dataset.chave);
-        b.x = r2(b.x + d[0]); b.y = r2(b.y + d[1]);
-        el.style.left = `${b.x}%`; el.style.top = `${b.y}%`;
-      });
+      teclado(el, () => this._botao(el.dataset.chave), el.dataset.chave);
     });
+    caixa.querySelectorAll(".mk-ex").forEach((el) => teclado(el, () => this._extras[el.dataset.extra], `ex:${el.dataset.extra}`));
+    caixa.querySelectorAll(".kw").forEach((el) => teclado(el, () => this._meds.find((m) => String(m.id) === el.dataset.med), `med:${el.dataset.med}`));
+    const rbMk = caixa.querySelector(".rb-mk");
+    if (rbMk && this._rb) teclado(rbMk, () => this._rb, "robo");
   }
 
-  async _aplicar() {
+  // A configuração completa a publicar (as três abas). Sem a planta apagada, vai só o que já existe (Sweet Home, imagens).
+  async _cfgParaSalvar() {
     const cfgT = this._cfgTrabalho(true);
-    const g = CoHouseGerar.planta(cfgT, this._pastaImagens(), this._baseWH[0], this._baseWH[1], this._botoes, { sugestoes: this._autoPos || {} });
-    const agora = new Date().toISOString(), ex = this._extras;
+    const agora = new Date().toISOString();
+    const out = { ...cfgT, imagens: { ...cfgT.imagens, salvo_em: agora }, ligacoes: { ...cfgT.ligacoes, salvo_em: agora } };
+    if (!cfgT.imagens.base) return out;
+    const wh = (await this._medirBase()) || [2560, 1280];
+    this._iniciarTrabalho();
+    // as imagens do rascunho vão para a pasta publicada ao salvar: os endereços da planta já apontam para lá
+    const g = CoHouseGerar.planta(cfgT, this._pastaImagens(), wh[0], wh[1], this._botoes, { sugestoes: this._autoPos || {} });
+    const ex = this._extras;
     const pos = (o) => ({ x: o.x, y: o.y, ...(o.escala && o.escala !== 1 ? { escala: o.escala } : {}) });
+    const { robo: _r, resumo: _v, ...semRobo } = out, { resumo: _v2, ...comRobo } = out;
+    const resumo = ex.visual?.resumo && ex.visual.resumo !== "cantos" ? { resumo: ex.visual.resumo } : {}; // cantos é o padrão: não precisa gravar
+    const { portrait_warning: _pw, preencher_tela: _pt, ...semCel } = this._rb?.entidade ? comRobo : semRobo;
+    const cel = ex.celular?.virar ? { portrait_warning: true } : {}; // só grava se estiver marcado; preencher_tela antiga sai
+    return { ...semCel, ...cel, ...resumo, image: g.image, layers: g.layers, icons: g.icons, botoes: this._botoes, aplicado_em: agora,
+      mostrar_saudacao: ex.saudacao.mostrar, mostrar_luzes: ex.luzes.mostrar, saudacao_pos: pos(ex.saudacao), luzes_pos: pos(ex.luzes),
+      saudacao_opcoes: ex.saudacao.op || {}, luzes_opcoes: ex.luzes.op || {},
+      medidores: this._meds.filter((m) => m.sensor), ...(this._rb?.entidade ? { robo: this._rbParaSalvar() } : {}) };
+  }
+
+  // Salvar: publica o rascunho inteiro de uma vez (configuração + imagens novas + apagadas), conferindo a revisão.
+  // depois(): o que fazer ao salvar (ex.: sair do editor)
+  async _salvar(forcar = false, depois = null) {
+    if (this._salvando || !this._pronto || this._protocoloVelho) return false;
+    if (!forcar && !this._sujo()) return true;
+    if (!(await this._conferirBuild())) { this._gravarRascunhoLocal(); this._render(); return false; }
+    this._salvando = true;
+    this._mostrarEstado();
+    let ok = false;
     try {
-      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/salvar", casa: this._casa,
-        config: { ...cfgT, imagens: { ...cfgT.imagens, salvo_em: agora }, ligacoes: { ...cfgT.ligacoes, salvo_em: agora },
-          image: g.image, layers: g.layers, icons: g.icons, botoes: this._botoes, aplicado_em: agora,
-          mostrar_saudacao: ex.saudacao.mostrar, mostrar_luzes: ex.luzes.mostrar, saudacao_pos: pos(ex.saudacao), luzes_pos: pos(ex.luzes),
-          saudacao_opcoes: ex.saudacao.op || {}, luzes_opcoes: ex.luzes.op || {},
-          medidores: this._meds.filter((m) => m.sensor) } });
+      const config = await this._cfgParaSalvar();
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/salvar", casa: this._casa, config, revisao: this._rev,
+        forcar, sessao: this._sessao, apagar: this._apagar || [], protocolo: PROTOCOLO });
       this._cfg = r.config;
-      this._msg = null;
-      this._icons = this._meds = this._extras = this._botoes = this._versoes = null; // próxima edição parte do que foi salvo
-      this._desf = []; this._ref = [];
-      this._modo = "ver"; // salvou: volta para a planta
+      this._rev = this._revPublicada = r.revisao;
+      this._apagarRascunhoLocal();
+      this._sessao = this._novaSessao(); // a pasta da sessão foi esvaziada ao publicar
+      this._limparRascunho();
       if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); }
-      this._aviso = "Configurações salvas.";
-      clearTimeout(this._avisoT);
-      this._avisoT = setTimeout(() => { this._aviso = ""; this.shadowRoot.querySelector(".toast")?.remove(); }, 3500);
+      this._avisar(forcar ? "Salvo por cima. A versão da outra tela ficou em Versões." : "Planta salva.");
+      ok = true;
+      if (depois) depois();
+      else if (this._cfg.image && this._passo === 3) this._modo = "ver"; // salvou a planta: volta para ela
     } catch (e) {
-      this._msg = { erro: true, texto: e?.message || "Não deu para salvar." };
+      this._salvando = false;
+      if (e?.code === "conflito") {
+        this._perguntar({ titulo: "A planta mudou em outra tela", texto: "Alguém salvou a planta depois que você começou a editar. O que fica?",
+          botoes: [["ver", "Ver a versão nova (descarta as suas mudanças)"], ["forcar", "Salvar a minha por cima (a outra fica em Versões)", "perigo"], ["cancelar", "Cancelar", "sec"]],
+          acao: async (v) => { if (v === "forcar") await this._salvar(true, depois); else if (v === "ver") { await this._descartarTudo(); await this._recarregarCasa(); } } });
+        return false;
+      }
+      if (e?.code === "desatualizado") { this._protocoloVelho = true; this._gravarRascunhoLocal(); } // o rascunho fica no navegador para depois de recarregar
+      this._msg = { erro: true, texto: `${this._erroTexto(e, "Não salvou.")} As suas mudanças continuam aqui.` };
+    }
+    this._salvando = false;
+    if (this._modo === "editar" && !this._pronto) await this._abrirEditor();
+    this._render();
+    return ok;
+  }
+
+  _avisar(texto) {
+    this._aviso = texto;
+    clearTimeout(this._avisoT);
+    this._avisoT = setTimeout(() => { this._aviso = ""; this.shadowRoot.querySelector(".toast")?.remove(); }, 3500);
+  }
+
+  // Voltar para uma versão salva (troca a planta inteira; a de agora fica guardada)
+  async _restaurarVersao(k, forcar = false) {
+    try {
+      const r = await this._hass.connection.sendMessagePromise({ type: "co_house/restaurar", casa: this._casa, arquivo: k, revisao: this._revPublicada ?? this._rev, forcar, protocolo: PROTOCOLO });
+      await this._descartarSessao(this._sessao);
+      this._apagarRascunhoLocal();
+      this._sessao = this._novaSessao();
+      this._cfg = r.config;
+      this._rev = this._revPublicada = r.revisao;
+      this._limparRascunho();
+      this._versoesAbertas = false;
+      if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); }
+      this._avisar(`Voltou para a versão de ${this._quandoVersao(k)}.`);
+      if (r.faltando?.length) this._msg = { erro: true, texto: `Imagens dessa versão que não existem mais: ${r.faltando.join(", ")}. Os botões delas ficam sem imagem.` };
+      if (this._modo === "editar") await this._abrirEditor();
+    } catch (e) {
+      if (e?.code === "conflito") {
+        this._perguntar({ titulo: "A planta mudou em outra tela", texto: "Alguém salvou a planta agora há pouco. Voltar mesmo assim? A atual fica em Versões.",
+          botoes: [["forcar", "Voltar mesmo assim", "perigo"], ["cancelar", "Cancelar", "sec"]],
+          acao: (v) => v === "forcar" && this._restaurarVersao(k, true) });
+        return;
+      }
+      if (e?.code === "desatualizado") this._protocoloVelho = true;
+      this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para voltar para essa versão.") };
     }
     this._render();
+  }
+
+  // Sair do editor: com mudança, pergunta (Salvar / Descartar / Continuar)
+  _sairEditor() {
+    const sair = () => { this._modo = "ver"; this._msg = null; this._versoesAbertas = false; if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); } this._render(); };
+    if (!this._sujo()) { this._limparRascunho(); sair(); return; }
+    this._perguntar({ titulo: "Mudanças não salvas", texto: "Você mudou a planta e ainda não salvou.",
+      botoes: [["salvar", "Salvar", ""], ["descartar", "Descartar as mudanças", "perigo"], ["cancelar", "Continuar editando", "sec"]],
+      acao: async (v) => {
+        if (v === "salvar") await this._salvar(false, sair);
+        else if (v === "descartar") { await this._descartarTudo(); sair(); }
+      } });
   }
 
   // Troca a entidade de uma luz: o botão (posição/jeito) e o ícone da planta atual vão junto
@@ -1490,11 +3176,126 @@ class CoHousePanel extends HTMLElement {
     if (!minha && destinoLivre && this._botoes[`luz:${luz}`] && !this._botoes[kn]) { this._botoes[kn] = this._botoes[`luz:${luz}`]; delete this._botoes[`luz:${luz}`]; }
   }
 
+  // O que a exclusão definitiva tira: a ligação da luz, o lugar do botão, o ícone da planta anterior e a marca das
+  // imagens SÓ desta luz (viram "Não usar"; os arquivos ficam). Entidade do HA, imagens de outros itens e versões salvas não mudam.
+  _planoExcluirDeVez(k) {
+    const b = this._gerado?.lista.find((x) => x.chave === k);
+    if (!b) return null;
+    const luz = b.luz || null, ent = luz ? this._lig.luzes[luz]?.entity || "" : (String(k).includes(".") && !String(k).startsWith("luz:") ? k : "");
+    const imgs = luz ? Object.entries(this._esc || {}).filter(([a, e]) => ["acesa", "cor", "mapa"].includes(e.tipo) && (e.luz || this._nomeDoArquivo(a, true)).trim() === luz).map(([a]) => a) : [];
+    const outras = ent ? Object.entries(this._lig.luzes).filter(([n, g]) => n !== luz && g.entity === ent).map(([n]) => n) : [];
+    return { b, luz, ent, imgs, outras };
+  }
+
+  _excluirDeVez(k) {
+    const pl = this._planoExcluirDeVez(k);
+    if (!pl) return false;
+    const { luz, ent, imgs, outras } = pl;
+    for (const a of imgs) this._esc[a] = { ...this._esc[a], tipo: "nao", ...(this._ehRgb(a) ? { rgb: true } : {}) }; // o nome da luz fica: se marcar de novo, volta junto
+    if (luz) for (const [n, g] of Object.entries(this._lig.luzes)) if (g?.botao === luz) { // imagens com outra entidade deste botão
+      Object.entries(this._esc || {}).forEach(([arq, e]) => { if ((e.luz || "").trim() === n && ["acesa", "cor", "mapa"].includes(e.tipo)) this._esc[arq] = { ...e, tipo: "nao", ...(e.tipo === "mapa" || e.rgb ? { rgb: true } : {}) }; });
+      delete this._lig.luzes[n];
+    }
+    if (luz) { delete this._lig.luzes[luz]; delete this._botoes[`luz:${luz}`]; }
+    if (ent && !outras.length) this._icons = this._icons.filter((ic) => ic.entity !== ent);
+    if (!outras.length) delete this._botoes[k];
+    if (this._sel === k) this._sel = null;
+    return true;
+  }
+
+  _confirmarExcluirDeVez(k) {
+    const pl = this._planoExcluirDeVez(k);
+    if (!pl) return;
+    const partes = [`"${pl.b.nome}" sai da configuração da planta: lugar, jeito e ligação${pl.ent ? ` com ${pl.ent}` : ""}.`,
+      pl.imgs.length ? `${pl.imgs.length === 1 ? "A imagem dela fica" : `As ${pl.imgs.length} imagens dela ficam`} na pasta, marcada${pl.imgs.length === 1 ? "" : "s"} como "Sem uso".` : "",
+      pl.outras.length ? `O botão continua, porque ${pl.outras.join(", ")} usa a mesma entidade.` : "",
+      "A entidade do Home Assistant não é apagada. Dá para desfazer antes de salvar; depois de salvar, a versão anterior fica em Versões."].filter(Boolean);
+    this._perguntar({ titulo: "Excluir definitivamente?", texto: partes.join(" "),
+      botoes: [["excluir", "Excluir definitivamente", "perigo"], ["cancelar", "Cancelar", "sec"]],
+      acao: (v) => { if (v !== "excluir") return; const antes = this._estadoPlanta(); if (this._excluirDeVez(k)) { this._empilhar(antes); this._render(); } } });
+  }
+
+  // Põe a imagem no botão: acende com a entidade do botão. "Na cor da lâmpada" só se o nome sugere e a entidade tem cor;
+  // com seletor de cor, entra como uma das cores (o nome do arquivo sugere qual). Tudo editável depois na linha.
+  // Busca das miniaturas do passo 3: só esconde e mostra (o campo não é redesenhado enquanto se digita)
+  _filtrarTh() {
+    const caixa = this.shadowRoot?.querySelector?.(".mini-th");
+    if (!caixa) return;
+    const q = this._normBusca(this._buscaTh || "").split(/\s+/).filter(Boolean), lim = +caixa.dataset.lim || 6, todas = !!caixa.dataset.todas;
+    let n = 0;
+    caixa.querySelectorAll(".th[data-q]").forEach((t) => { const ver = q.length ? q.every((w) => t.dataset.q.includes(w)) : todas || +t.dataset.i < lim; t.hidden = !ver; if (ver) n++; });
+    const vazia = this.shadowRoot.querySelector(".th-vazia");
+    if (vazia) { vazia.hidden = !(q.length && !n); vazia.textContent = q.length && !n ? `Nenhuma imagem com “${this._buscaTh.trim()}”.` : ""; }
+  }
+
+  // Imagem RGB: a marca da aba Imagens (rgb) ou uma imagem que já pinta na cor de uma lâmpada (tipo "mapa")
+  _ehRgb(k) { const e = this._esc?.[k]; return !!(e && (e.rgb || e.tipo === "mapa")); }
+
+  // Põe a imagem neste botão. Imagem RGB numa tecla: vai para o controle RGB do botão (a lâmpada ou o grupo que dá a
+  // cor), como a camada do card antigo: entidade = controle RGB, energia = a tecla, reserva = as lâmpadas do grupo.
+  _porNoBotao(b, k) {
+    const e = this._esc[k] || {}, velha = ["acesa", "cor", "mapa"].includes(e.tipo) ? (e.luz || "").trim() : "";
+    const lig = this._lig.luzes[b.luz] || {};
+    if (this._ehRgb(k)) {
+      let destino = this._capEnt(lig.entity).cor ? b.luz
+        : this._grupoLuzes(b).slice(1).find((n) => { const g = this._lig.luzes[n] || {}; return !g.entity || this._capEnt(g.entity).cor; });
+      if (!destino) {
+        const base = `RGB ${b.luz}`;
+        destino = base;
+        for (let i = 2; this._lig.luzes[destino] || this._luzesDaPlanta().some((l) => l.nome === destino); i++) destino = `${base} ${i}`;
+        this._lig.luzes[destino] = { botao: b.luz, opcoes: { cor: false, energia: false } };
+        this._completarRgb(destino);
+      }
+      this._esc[k] = { tipo: "mapa", luz: destino, cor: "", rgb: true };
+    } else {
+      const seletor = lig.opcoes?.cor ?? !!lig.color_entity;
+      this._esc[k] = { tipo: seletor ? "cor" : "acesa", luz: b.luz, cor: e.cor || "" };
+    }
+    if (velha && velha !== this._esc[k].luz) this._limparLuzVazia(velha);
+  }
+
+  // Controle RGB de uma tecla (ligação com "botao"): a tecla vira a energia e as lâmpadas do grupo, a reserva. Por baixo,
+  // sem pergunta: é o que o card antigo escrevia à mão (power e fallback). Plantas antigas (sem "botao") não mudam.
+  _completarRgb(n) {
+    const g = this._lig.luzes[n];
+    if (!g?.botao) return;
+    const tecla = this._lig.luzes[g.botao]?.entity || "";
+    if (/^(switch|input_boolean)\./.test(tecla)) { g.power = tecla; g.opcoes = { ...(g.opcoes || {}), energia: true }; }
+    else { delete g.power; g.opcoes = { ...(g.opcoes || {}), energia: false }; }
+    const membros = this._capEnt(g.entity).membros.filter((e) => this._hass?.states?.[e]);
+    if (membros.length) g.fallback = membros; else delete g.fallback;
+  }
+
+  // Botão em que a imagem acende (pelo grupo de luzes de cada botão)
+  _botaoDaImagem(k) {
+    const n = (this._esc[k]?.luz || this._nomeDoArquivo(k, true)).trim();
+    return (this._gerado?.lista || []).find((b) => b.luz && !b.oculto && this._grupoLuzes(b).includes(n)) || null;
+  }
+
+  // Desmarcar: a imagem fica sem uso (o arquivo continua). A configuração da luz nunca some em silêncio: luz com
+  // entidade, energia ou reserva fica guardada (sem imagem); só a ligação vazia, criada por este botão, sai.
+  _tirarDoBotao(b, k, n) {
+    this._esc[k] = { ...this._esc[k], tipo: "nao", ...(this._ehRgb(k) ? { rgb: true } : {}) }; // a marca RGB fica com a imagem
+    if (this._luzesDaPlanta().some((l) => l.nome === n)) return;
+    const g = this._lig.luzes[n] || {};
+    if (n === b.luz || g.entity || g.power || g.fallback) this._lig.luzes[n] = { ...g, extra: true };
+    else this._limparLuzVazia(n);
+  }
+
+  // Ligação presa a um botão (imagem com outra entidade) que ficou sem imagem e sem nada configurado: sai, e o
+  // "segurar" que abria ela também.
+  _limparLuzVazia(n) {
+    const g = this._lig.luzes[n];
+    if (!g?.botao || g.entity || g.power || g.fallback || this._luzesDaPlanta().some((l) => l.nome === n)) return;
+    delete this._lig.luzes[n];
+  }
+
   _renomearLuz(velho, novo) {
     if (!novo || novo === velho || this._luzesDaPlanta().some((l) => l.nome === novo)) return false;
     this._lig.luzes[novo] = this._lig.luzes[velho] || {};
     delete this._lig.luzes[velho];
     Object.values(this._esc).forEach((e) => { if ((e.luz || "").trim() === velho) e.luz = novo; });
+    Object.values(this._lig.luzes).forEach((g) => { if (g?.botao === velho) g.botao = novo; });
     const kv = `luz:${velho}`, kn = `luz:${novo}`;
     if (this._botoes[kv]) { this._botoes[kn] = this._botoes[kv]; delete this._botoes[kv]; }
     if (this._autoPos?.[velho]) this._autoPos[novo] = this._autoPos[velho];
@@ -1504,32 +3305,26 @@ class CoHousePanel extends HTMLElement {
 
   async _acaoPlanta(a, el) {
     if (a === "desfazer" || a === "refazer") { this._voltar(a === "desfazer" ? -1 : 1); return true; }
-    const antes = ["mais", "aplicar", "versao"].includes(a) ? null : this._estadoPlanta();
+    const antes = this._estadoPlanta();
     const r = await this._acaoPlanta0(a, el);
     if (r) this._empilhar(antes);
     return r;
   }
 
   async _acaoPlanta0(a, el) {
+    if (a.startsWith("novo-") || a === "ex-mostrar") this._menuAdd = false;
+    if (a === "novo-robo" || a.startsWith("robo")) return this._acaoRobo(a, el);
+    if (a === "sel") { this._sel = el.dataset.k || null; this._marcando = null; this._render(); return true; }
+    if (a === "busca-limpar") { this._buscaIt = ""; const i = this.shadowRoot.querySelector(".busca-it"); if (i) { i.value = ""; i.focus(); } this._filtrarItens(); return false; }
+    if (a === "exc-menu") { this._exclMenu = this._exclMenu === el.dataset.chave ? null : el.dataset.chave; this._render(); return false; }
+    if (a === "bt-excluir-vez") { this._exclMenu = null; this._confirmarExcluirDeVez(el.dataset.chave); return false; }
+    if (a === "bt-voltar") { this._exclMenu = null; const k = el.dataset.chave; const b = { ...(this._botoes[k] || {}) }; delete b.oculto; if (Object.keys(b).length) this._botoes[k] = b; else delete this._botoes[k]; this._sel = k; this._render(); return true; }
+    if (a === "ex-mostrar") { const k = el.dataset.x; this._extras[k].mostrar = true; this._sel = `ex:${k}`; this._render(); return true; }
+    if (a === "olho-rot") { this._rotulos = !this._rotulos; this._render(); return true; } // rótulos dos cômodos (protótipo): só a vista do editor, não salva
+    if (a === "olho-robo") { if (!this._rb) return; if (this._rbOculto()) delete this._rb.mostrar; else this._rb.mostrar = false; if (this._sel === "robo" && this._rbOculto()) this._sel = null; this._render(); return true; } // salvo: a planta esconde robô, base e rota
+    if (a === "olho-cel") { const c = this._extras?.celular; if (!c || !(el.dataset.x in c)) return; c[el.dataset.x] = !c[el.dataset.x]; this._render(); return true; } // salvo: portrait_warning / preencher_tela
+    if (a === "olho-ex") { const x = this._extras?.[el.dataset.x]; if (!x) return; x.mostrar = !x.mostrar; this._render(); return true; } // menu do olho (protótipo)
     const sel = () => this._gerado?.lista.find((b) => b.chave === this._sel);
-    if (a === "mais") { this._mais = !this._mais; if (this._mais) this._versoes = null; this._restaurando = null; this._render(); return true; }
-    if (a === "versao") {
-      const k = el.dataset.k;
-      if (this._restaurando !== k) { this._restaurando = k; this._render(); return true; } // 2º toque confirma
-      this._restaurando = null;
-      try {
-        const r = await this._hass.connection.sendMessagePromise({ type: "co_house/restaurar", casa: this._casa, arquivo: k });
-        this._cfg = r.config;
-        this._lig = this._esc = this._imgs = this._icons = this._botoes = this._meds = this._extras = this._versoes = this._baseWH = null;
-        this._autoPos = {}; this._autoTentou = null; this._desf = []; this._ref = []; this._sel = null;
-        if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); }
-        this._msg = { texto: `Voltou para a versão de ${this._quandoVersao(k)}. A que estava antes também ficou guardada.` };
-      } catch (e) {
-        this._msg = { erro: true, texto: e?.message || "Não deu para voltar." };
-      }
-      this._render();
-      return true;
-    }
     if (a === "ex-op") {
       const x = this._extras[el.dataset.x], o = x.op || (x.op = {}), c = el.dataset.c;
       if (el.dataset.v !== undefined) o[c] = el.dataset.v === "1";
@@ -1539,6 +3334,8 @@ class CoHousePanel extends HTMLElement {
       this._render();
       return true;
     }
+    if (a === "ex-modo") { const x = this._extras[el.dataset.x], o = x.op || (x.op = {}); o[el.dataset.c] = el.dataset.v; this._render(); return true; } // Padrão / Texto próprio / Só o símbolo
+    if (a === "visual-resumo") { this._extras.visual.resumo = el.dataset.v || "cantos"; this._render(); return true; }
     if (a === "ex-esconder") { this._extras[el.dataset.x].mostrar = false; this._sel = null; this._render(); return true; }
     if (a === "ex-padrao") {
       const k = el.dataset.x, cfg = this._cfg || {};
@@ -1553,13 +3350,15 @@ class CoHousePanel extends HTMLElement {
       this._lig.luzes[nome] = { extra: true };
       this._botoes[`luz:${nome}`] = { x: 50, y: 50 };
       this._sel = `luz:${nome}`;
+      this._marcarNovo(this._sel);
       this._render();
       return true;
     }
     if (a === "novo-med") {
       const id = Date.now().toString(36);
-      this._meds.push({ id, sensor: "", nome: "", minimo: 5, x: 88, y: 12, escala: 1, fundo: false });
+      this._meds.push({ id, sensor: "", nome: "", minimo: 5, x: 50, y: 50, escala: 1, fundo: false, onde: "lugar" }); // nasce na planta, no meio
       this._sel = `med:${id}`;
+      this._marcarNovo(this._sel);
       this._render();
       return true;
     }
@@ -1573,45 +3372,57 @@ class CoHousePanel extends HTMLElement {
       else if (el.dataset.c === "angulo") { const v = Math.round(parseFloat(String(el.value).replace(",", "."))); m.angulo = Number.isFinite(v) ? (((v % 360) + 540) % 360) - 180 : 0; }
       else if (el.dataset.c === "modo_icone") { if (el.dataset.v === "emoji") m.emoji = m.emoji || (m.tipo === "estado" ? "🚶" : "⚡"); else delete m.emoji; }
       else if (el.dataset.c === "emoji" && el.dataset.v === undefined) { const v = String(el.value || "").trim().slice(0, 16); if (v) m.emoji = v; else delete m.emoji; }
-      else if (el.dataset.v !== undefined) m[el.dataset.c] = el.dataset.c === "fundo" ? el.dataset.v === "1" : el.dataset.v;
+      else if (el.dataset.v !== undefined) {
+        const antes = m.onde;
+        m[el.dataset.c] = el.dataset.c === "fundo" ? el.dataset.v === "1" : el.dataset.v;
+        if (el.dataset.c === "onde" && el.dataset.v === "lugar" && antes !== "lugar") this._marcarNovo(`med:${m.id}`); // desceu para a planta: pisca até mover
+      }
       else if (el.type === "checkbox") m[el.dataset.c] = el.checked;
       else {
         m[el.dataset.c] = el.value.trim();
-        if (el.dataset.c === "sensor" && !m.nome) m.nome = this._hass.states[m.sensor]?.attributes?.friendly_name || "";
+        if (el.dataset.c === "sensor" && !m.nome) m.nome = coNome(this._hass.states[m.sensor], "", "");
       }
       this._render();
       return true;
     }
-    if (a === "th") { // miniatura: marca/desmarca a imagem nesta luz
-      const b = sel();
-      if (!b?.luz) return true;
-      const k = el.dataset.k, e = this._esc[k] || { tipo: "nao" };
-      const usada = ["acesa", "cor", "mapa"].includes(e.tipo);
-      if (usada && (e.luz || "").trim() === b.luz) {
-        e.tipo = "nao";
-        const lig = this._lig.luzes[b.luz] = { ...(this._lig.luzes[b.luz] || {}) };
-        if (!this._luzesDaPlanta().some((l) => l.nome === b.luz)) lig.extra = true; // tirou a última imagem: o botão fica (só liga e desliga)
-      } else {
-        const s = this._sugerir(k, this._cfg?.sh3d?.luzes || []);
-        const lig = this._lig.luzes[b.luz] || {};
-        const corOn = lig.opcoes?.cor ?? !!lig.color_entity;
-        let tipo = usada ? e.tipo : ["acesa", "cor", "mapa"].includes(s.tipo) ? s.tipo : "acesa";
-        if (tipo === "acesa" && corOn) tipo = "cor";
-        Object.assign(e, { tipo, luz: b.luz, cor: e.cor || s.cor || "" });
+    // Imagens do botão (13/12/2026): pôr, tirar, acender com outra entidade, voltar para a do botão, aparência e cor
+    if (a === "th") { // miniatura: marca ou desmarca a imagem neste botão
+      const b = sel(), k = el.dataset.k;
+      if (!b?.luz || !k) return false;
+      const e = this._esc[k] || { tipo: "nao" }, usada = ["acesa", "cor", "mapa"].includes(e.tipo);
+      const n0 = usada ? (e.luz || this._nomeDoArquivo(k, true)).trim() : "", grupo = this._grupoLuzes(b);
+      if (usada && grupo.includes(n0)) { this._tirarDoBotao(b, k, n0); this._render(); return true; }
+      const onde = n0 ? (this._lig.luzes[n0]?.botao || n0) : "";
+      if (onde) { // está em outro botão: mover só com confirmação
+        this._perguntar({ titulo: "Mover a imagem?", texto: `"${this._nomeDoArquivo(k)}" está em ${onde}. Ela sai de lá e passa a acender com ${b.nome}.`,
+          botoes: [["mover", "Mover para cá", ""], ["cancelar", "Cancelar", "sec"]],
+          acao: (v) => { if (v !== "mover") return; const antes = this._estadoPlanta(); this._porNoBotao(b, k); this._empilhar(antes); this._render(); } });
+        return false;
       }
-      this._esc[k] = e;
+      this._porNoBotao(b, k);
       this._render();
       return true;
     }
+    if (a === "img-cor-sel") { const k = el.dataset.k; if (!this._esc[k]) return false; this._esc[k] = { ...this._esc[k], cor: el.value }; this._render(); return true; }
+    if (a === "segurar") { this._botao(this._sel).hold = el.value || ""; this._render(); return true; }
     if (a === "luz-nome") {
       const velho = el.dataset.l, novo = el.value.trim();
       if (!this._renomearLuz(velho, novo)) el.value = velho;
       this._render();
       return true;
     }
+    if (a === "ic-ent") {
+      const erro = this._trocarEntidadeItem(el.dataset.k, el.value.trim());
+      if (erro) { this._avisar(erro); el.value = el.dataset.k; }
+      this._render();
+      return !erro;
+    }
     if (a === "lig") {
       const l = el.dataset.l, c = el.dataset.c, v = el.value.trim();
-      if (c === "entity") this._trocarEntidade(l, v);
+      const rgbL = this._luzesDaPlanta().find((x) => x.nome === l)?.tipo === "rgb";
+      const erroL = c === "entity" && v ? this._entCompativel(v, rgbL ? ["light"] : CO_LIGA, rgbL) : "";
+      if (erroL) { this._avisar(erroL); this._render(); return false; }
+      if (c === "entity") { this._trocarEntidade(l, v); this._completarRgb(l); }
       else { this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}), [c]: v }; delete this._lig.luzes[l].origem; }
       this._render();
       const b = this._gerado?.lista.find((x) => x.luz === l); // o botão desta luz pode ter mudado de chave
@@ -1622,17 +3433,14 @@ class CoHousePanel extends HTMLElement {
       const l = el.dataset.l, lig = this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}) };
       lig.opcoes = { ...(lig.opcoes || {}), [el.dataset.o]: el.checked };
       if (el.dataset.o === "energia") lig.desligar = lig.desligar || "interruptor"; // mexeu: o botão segue o que estiver marcado
+      if (el.dataset.o === "cor" && !el.checked) // desmarcou: as fotos voltam a ser comuns (a cor escolhida fica, se marcar de novo)
+        Object.values(this._esc).forEach((e) => { if (e.tipo === "cor" && (e.luz || "").trim() === l) e.tipo = "acesa"; });
       if (el.dataset.o === "cor" && el.checked) { // imagens acesas desta luz viram "uma cor" (o nome vem do arquivo)
-        Object.entries(this._esc).forEach(([k, e]) => { if (e.tipo === "acesa" && (e.luz || "").trim() === l) Object.assign(e, { tipo: "cor", cor: e.cor || this._sugerir(k, []).cor || "" }); });
+        Object.entries(this._esc).forEach(([k, e]) => { if (e.tipo === "acesa" && (e.luz || "").trim() === l) Object.assign(e, { tipo: "cor", cor: e.cor || "" }); });
       }
       this._render();
       return true;
     }
-    if (a === "lig-desl") { const l = sel()?.luz; if (l) { this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}), desligar: el.dataset.v }; this._render(); } return true; }
-    if (a === "com") { this._lig.comodos[el.dataset.c] = el.value; return true; }
-    if (a === "bt-ver") { this._botoes[el.dataset.chave] = { ...(this._botoes[el.dataset.chave] || {}), oculto: !el.checked }; this._render(); return true; }
-    if (a === "aplicar") { await this._aplicar(); return true; }
-    if (a === "ex-ver") { this._extras[el.dataset.x].mostrar = el.checked; this._render(); return true; }
     if (a === "bt-ap" || a === "bt-forma") {
       const b = this._botao(this._sel), atual = sel() || {};
       b[a === "bt-ap" ? "aparencia" : "forma"] = el.dataset.v;
@@ -1649,7 +3457,7 @@ class CoHousePanel extends HTMLElement {
     if (a === "bt-excluir") {
       const b = sel();
       if (b?.extra && b.luz && !b.imagens) { delete this._lig.luzes[b.luz]; delete this._botoes[b.chave]; } // botão novo sem imagem: some de vez
-      else this._botao(this._sel).oculto = true; // os outros ficam em "Mais opções" para voltar
+      else this._botao(this._sel).oculto = true; // os outros ficam em "Excluídos" (Itens da planta) para voltar
       this._sel = null;
       this._render();
       return true;
@@ -1658,70 +3466,134 @@ class CoHousePanel extends HTMLElement {
     return false;
   }
 
+  // Menus flutuantes (Adicionar, olho, legenda, ⋮ do item): abrir um fecha os outros; usar outra ferramenta fecha
+  _menusAbertos() { return !!(this._exclMenu || this._menuFl || this._menuAdd || this._itemMenu || this._legenda); }
+  _fecharMenus() { this._exclMenu = null; this._menuFl = null; this._menuAdd = false; this._itemMenu = false; this._legenda = false; }
+
   async _acao(a, el) {
-    if (a === "modo") { this._modo = this._modo === "editar" ? "ver" : "editar"; this._msg = null; if (this._card) { this._card._casaPedida = undefined; this._card._carregarCasa?.(); } this._render(); return; }
+    if (!CO_MENU_ACOES.has(a) && this._menusAbertos()) this._fecharMenus();
+    if (a === "dlg") { const d = this._dialogo; this._dialogo = null; this._render(); if (d && el.dataset.v !== "cancelar") await d.acao?.(el.dataset.v); return; }
+    if (a === "recarregar") { this._carregar(); return; }
+    if (a === "restaurar-boa") { await this._restaurarBoa(); return; }
+    if (a === "reabrir") { this._msg = null; this._imgs = null; this._lig = null; await this._abrirEditor(); return; }
+    if (a === "modo") {
+      if (this._modo === "editar") { this._sairEditor(); return; }
+      this._modo = "editar"; this._msg = null; this._passo = this._cfg?.image ? 3 : 1; this._sel = null;
+      this._render();
+      this._abrirEditor();
+      return;
+    }
     if (a === "menu") { this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })); return; }
-    if (a === "arquivo") { const f = el.files?.[0]; if (f) this._importar(f); return; }
-    if (a === "passo") { this._passo = +el.dataset.p; this._msg = null; this._apagando = null; this._render(); return; }
-    if (a === "imagens") { if (el.files?.length) this._enviarImagens(el.files); return; }
-    if (a === "img-tipo" || a === "img-luz" || a === "img-cor") {
-      const antes = this._passo === 3 ? this._estadoPlanta() : null;
-      const e = this._esc[el.dataset.k] || {};
-      if (a === "img-tipo") {
-        if (el.value === "base") Object.values(this._esc).forEach((x) => { if (x.tipo === "base") x.tipo = "nao"; }); // só uma planta apagada
-        e.tipo = el.value;
-        if (["acesa", "cor", "mapa"].includes(e.tipo) && !e.luz) e.luz = this._sugerir(el.dataset.k, this._cfg?.sh3d?.luzes || []).luz;
+    if (a === "salvar") { await this._salvar(); return; }
+    if (a === "desfazer" || a === "refazer") { this._voltar(a === "desfazer" ? -1 : 1); return; }
+    if (a === "versoes") { this._versoesAbertas = !this._versoesAbertas; if (this._versoesAbertas) this._versoes = null; this._restaurando = null; this._render(); return; }
+    if (a === "versao") {
+      const k = el.dataset.k;
+      if (this._restaurando !== k) { this._restaurando = k; this._render(); return; } // 2º toque confirma
+      this._restaurando = null;
+      if (this._sujo()) {
+        this._perguntar({ titulo: "Voltar para esta versão?", texto: "As mudanças que você não salvou serão descartadas.",
+          botoes: [["sim", "Descartar e voltar", "perigo"], ["cancelar", "Cancelar", "sec"]], acao: () => this._restaurarVersao(k) });
+        return;
       }
-      if (a === "img-luz") e.luz = el.value.trim();
-      if (a === "img-cor") e.cor = el.value.trim();
-      this._esc[el.dataset.k] = e;
+      await this._restaurarVersao(k);
+      return;
+    }
+    if (a === "rasc-recuperar") { await this._recuperarRascunho(); return; }
+    if (a === "rasc-descartar") { this._descartarRascunhoGuardado(); return; }
+    if (a === "outra-ver") { await this._descartarTudo(); await this._recarregarCasa(); return; }
+    if (!this._pronto) return;
+    if (a === "menu-add") { const ab = !this._menuAdd; this._fecharMenus(); this._menuAdd = ab; this._render(); return; }
+    if (a === "rb-manual") { this._rbManual = !this._rbManualAgora; this._render(); return; }
+    if (a === "item-menu") { const ab = !this._itemMenu; this._fecharMenus(); this._itemMenu = ab; this._render(); return; }
+    if (a === "ver-acesa") { this._verAcesa = !this._verAcesa; this._render(); return; }
+    if (a === "pos-tog") { this._posAberta = !this._posAberta; this._render(); return; }
+    if (a === "ver-todas") { this._verTodas = !this._verTodas; this._render(); return; }
+    if (a === "menu-olho" || a === "menu-leg") { const ab = this._menuFl === a ? null : a; this._fecharMenus(); this._menuFl = ab; this._render(); return; }
+    if (a === "ver-excl") { // abre Itens já na lista "Excluídos" (no celular, abre o painel)
+      this._menuFl = null; this._sel = null; this._inspFechado = false; this._buscaIt = ""; this._render();
+      const grupo = this.shadowRoot.querySelector(".grp-excl");
+      if (grupo) { grupo.scrollIntoView?.({ block: "start", behavior: "smooth" }); grupo.classList.add("destaque"); setTimeout(() => grupo.classList.remove("destaque"), 1600); }
+      return;
+    }
+    if (a === "zoom-p") { const v = +el.dataset.v; this._zoomP = v ? Math.min(3, Math.max(1, (this._zoomP || 1) + v * 0.25)) : 1; this._render(); return; }
+    if (a === "insp") { this._inspFechado = !this._inspFechado; this._render(); return; }
+    if (a === "legenda") { const ab = !this._legenda; this._fecharMenus(); this._legenda = ab; this._render(); return; }
+    if (a === "arquivo") { const f = el.files?.[0]; if (f) this._importar(f); return; }
+    if (a === "gerar-cima") { const f = el.files?.[0]; if (f) { const buf = await f.arrayBuffer(); this._shBuf = buf; await this._gerarCima(buf); } return; }
+    if (a === "desfazer-imp") { await this._desfazerImportacao(); return; }
+    if (a === "camera") {
+      const sh = this._sh(), cam = sh?.cameras?.find((c) => c.nome === el.value);
+      if (!cam) return;
+      this._sh3d = { ...sh, camera: cam };
+      this._desenharPrevia();
+      this._mostrarEstado();
+      this._agendarRascunhoLocal();
+      if (this._shBuf) await this._gerarCima(this._shBuf); // vista de cima e máscara dependem da câmera
+      else this._msg = { texto: "Câmera trocada. Para refazer a vista de cima e a máscara com ela, use \"Gerar de novo\"." }, this._render();
+      return;
+    }
+    if (a === "passo-sel") { el.dataset.p = el.value; a = "passo"; }
+    if (a === "passo") { this._passo = +el.dataset.p; this._msg = null; this._apagando = null; this._menuAdd = this._legenda = false; if (this._passo !== 3) this._sel = null; this._render(); return; }
+    if (a === "imagens") { if (el.files?.length) this._enviarImagens(el.files); return; }
+    if (a === "img-papel") { // fundo da planta ou planta do robô: uma de cada; a anterior fica sem uso
+      const antes = this._estadoPlanta(), k = el.dataset.k, v = el.dataset.v === "cima" ? "cima" : "base";
+      Object.entries(this._esc).forEach(([x, e]) => { if (e.tipo === v) this._esc[x] = { ...e, tipo: "nao" }; });
+      this._esc[k] = { ...(this._esc[k] || {}), tipo: v };
       this._render();
       this._empilhar(antes);
       return;
     }
-    if (a === "img-apagar") {
-      const k = el.dataset.k;
-      if (this._apagando !== k) { this._apagando = k; this._render(); return; } // 2º toque confirma
-      this._apagando = null;
-      try { await this._hass.connection.sendMessagePromise({ type: "co_house/imagem_apagar", casa: this._casa, arquivo: k }); delete this._esc[k]; }
-      catch (e) { this._msg = { erro: true, texto: e?.message || "Não deu para apagar." }; }
-      await this._carregarImagens();
-      return;
-    }
-    if (a === "img-ver") { const im = this._imgs?.find((x) => x.arquivo === el.dataset.k); this._zoom = im ? `${this._imgUrl}${encodeURIComponent(im.arquivo)}?v=${im.mudou}` : null; this._zoomNome = el.dataset.k; this._render(); return; }
-    if (a === "zoom-fechar") { this._zoom = null; this._render(); return; }
-    if (a === "img-salvar") { await this._salvarImagens(); return; }
-    if (a === "img-avancar") { // "Avançar" salva sozinho: não se perde o que foi feito
-      await this._salvarImagens();
-      if (!this._msg?.erro) { this._passo = 3; this._msg = null; this._sel = null; this._render(); }
-      return;
-    }
-    if (this._passo === 3 && await this._acaoPlanta(a, el)) return;
-    if (a === "camera") { if (this._imp) this._imp.camera = el.value; this._desenharPrevia(); return; }
-    if (a === "descartar") { this._imp = null; this._msg = null; this._render(); return; }
-    if (a === "salvar") {
-      const { dados, camera, arquivo } = this._imp;
-      const cam = dados.cameras.find((c) => c.nome === camera);
-      const sh3d = { ...dados, camera: cam, arquivo, importado_em: new Date().toISOString() };
-      try {
-        const r = await this._hass.connection.sendMessagePromise({ type: "co_house/salvar", casa: this._casa, config: { ...this._cfg, sh3d } });
-        this._cfg = r.config;
-        this._imp = null;
-        this._msg = { texto: "Importação salva. Agora envie as imagens (etapa 2)." };
-      } catch (e) {
-        this._msg = { erro: true, texto: e?.message || "Não deu para salvar." };
+    if (a === "img-rgb") { // marca RGB da imagem (aba Imagens): a imagem em uso segue a regra na hora
+      const antes = this._estadoPlanta(), k = el.dataset.k, e = { ...(this._esc[k] || { tipo: "nao" }) };
+      const usada = ["acesa", "cor", "mapa"].includes(e.tipo), b = usada ? this._botaoDaImagem(k) : null, n0 = (e.luz || "").trim();
+      if (this._ehRgb(k)) {
+        e.rgb = false;
+        if (e.tipo === "mapa") { e.tipo = "acesa"; if (b) e.luz = b.luz; }
+        this._esc[k] = e;
+        if (b && n0 && n0 !== e.luz && !this._luzesDaPlanta().some((l) => l.nome === n0)) { const g = this._lig.luzes[n0] || {}; if (g.entity) this._lig.luzes[n0] = { ...g, extra: true }; else this._limparLuzVazia(n0); }
+      } else {
+        this._esc[k] = { ...e, rgb: true };
+        if (usada && b) this._porNoBotao(b, k); else if (usada) this._esc[k].tipo = "mapa";
       }
       this._render();
+      this._empilhar(antes);
+      return;
     }
+    if (a === "img-ir") { this._passo = 3; this._sel = el.dataset.c || null; this._msg = null; this._render(); return; }
+    if (a === "img-apagar") {
+      const k = el.dataset.k, im = this._imgs?.find((x) => x.arquivo === k);
+      if (!im) return;
+      if (this._apagando !== k) { this._apagando = k; this._render(); return; } // 2º toque confirma
+      this._apagando = null;
+      if (im.origem === "rascunho") { // enviada agora: sai do rascunho (se substituía uma salva, volta a salva)
+        try { await this._hass.connection.sendMessagePromise({ type: "co_house/imagem_apagar", casa: this._casa, sessao: this._sessao, arquivo: k }); if (!im.substitui) delete this._esc[k]; }
+        catch (e) { this._msg = { erro: true, texto: this._erroTexto(e, "Não deu para tirar a imagem.") }; }
+        await this._carregarImagens();
+        return;
+      }
+      const antes = this._estadoPlanta(); // publicada: só apaga ao salvar (desfazível)
+      this._apagar = [...new Set([...(this._apagar || []), k])];
+      this._render();
+      this._empilhar(antes);
+      return;
+    }
+    if (a === "img-restaurar") { const antes = this._estadoPlanta(); this._apagar = []; this._render(); this._empilhar(antes); return; }
+    if (a === "img-sel") { this._imgSel = el.dataset.k || null; this._render(); return; }
+    if (a === "img-filtro") { this._imgFiltro = el.dataset.v; this._render(); return; }
+    if (a === "img-ver") { const im = this._imgs?.find((x) => x.arquivo === el.dataset.k); this._zoom = im?.url || null; this._zoomNome = el.dataset.k; this._render(); return; }
+    if (a === "zoom-fechar") { this._zoom = null; this._render(); return; }
+    if (this._passo === 3) await this._acaoPlanta(a, el);
   }
 }
 
 CoHousePanel.css = `
-  :host { display: block; height: 100%; background: var(--primary-background-color); color: var(--primary-text-color); font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif); }
+  :host { ${CO_TOKENS} ${CO_TOKENS_TEMA} ${CO_TIPO} --co-r-campo: 8px; --co-r-bloco: var(--ha-card-border-radius, 12px); display: block; height: 100%; background: var(--primary-background-color); color: var(--primary-text-color); font-family: var(--co-fonte); }
   .topo { display: flex; align-items: center; gap: 8px; height: var(--header-height, 56px); padding: 0 12px 0 4px; box-sizing: border-box;
           background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); border-bottom: var(--app-header-border-bottom, none); }
-  .topo h1 { flex: 1; margin: 0 0 0 8px; font-size: 20px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .topo h1 span { opacity: .75; }
+  .topo h1 { flex: 1; min-width: 0; display: flex; align-items: center; margin: 0 0 0 8px; font-size: 20px; font-weight: 400; white-space: nowrap; }
+  .topo h1 span { opacity: .75; min-width: 0; margin-left: .3em; overflow: hidden; text-overflow: ellipsis; }
+  .topo h1 .chip { flex: none; margin-left: 8px; padding: 2px 10px; border-radius: 12px; background: rgba(255,255,255,.18); font: 500 12px/1.6 inherit; font-style: normal; vertical-align: 3px; }
   .bt { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 18px; border: 0; cursor: pointer;
         background: var(--primary-color); color: var(--text-primary-color, #fff); font: 500 14px/1 inherit; }
   .topo .bt { background: rgba(255,255,255,.16); color: inherit; }
@@ -1730,49 +3602,34 @@ CoHousePanel.css = `
   .bt:focus-visible, select:focus-visible, .solta:focus-within { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   main.ver { height: calc(100% - var(--header-height, 56px)); }
   main.ver.cheia { height: 100%; }
-  .flut { position: fixed; z-index: 40; top: calc(10px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; display: flex; justify-content: space-between; pointer-events: none; }
+  .flut { position: fixed; z-index: 65; top: calc(10px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; display: flex; justify-content: space-between; pointer-events: none; }
   .fb { pointer-events: auto; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; border: 1px solid rgba(255,255,255,.22);
         background: rgba(0,0,0,.38); color: #fff; cursor: pointer; backdrop-filter: blur(6px); --mdc-icon-size: 22px; }
   .fb:hover { background: rgba(0,0,0,.55); }
   .fb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .toast { position: fixed; z-index: 50; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); padding: 10px 18px;
-           border-radius: 22px; background: var(--success-color, #43a047); color: #fff; font-weight: 500; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+           border-radius: 22px; background: var(--success-color, var(--co-ok-forte)); color: #fff; font-weight: 500; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
   .planta { height: 100%; }
   main.editor { max-width: 1100px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
   .vazio { max-width: 440px; margin: 12vh auto; padding: 0 16px; text-align: center; }
   .vazio h2 { font-weight: 500; }
-  .passos { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 0 0 16px; }
-  .passos li { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 16px; background: var(--card-background-color); border: 1px solid var(--divider-color); font-size: 14px; }
-  .passos li b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--divider-color); font-size: 12px; }
-  .passos li.on { border-color: var(--primary-color); }
-  .passos li.on b { background: var(--primary-color); color: var(--text-primary-color, #fff); }
-  .passos li.breve { opacity: .6; }
-  .passos small { color: var(--secondary-text-color); }
-  .etapa { background: var(--card-background-color); border-radius: var(--ha-card-border-radius, 12px); border: 1px solid var(--divider-color); padding: 16px 20px 20px; }
+  .etapa { background: var(--card-background-color); border-radius: var(--co-r-bloco); border: 1px solid var(--divider-color); padding: 16px 20px 20px; }
   .etapa h2 { margin: 0 0 12px; font-size: 18px; font-weight: 500; }
-  .solta { display: grid; gap: 6px; padding: 28px 20px; border: 2px dashed var(--divider-color); border-radius: 12px; text-align: center; cursor: pointer; }
+  .solta { display: grid; gap: 6px; padding: 28px 20px; border: 2px dashed var(--divider-color); border-radius: var(--co-r-bloco); text-align: center; cursor: pointer; }
   .solta.sobre { border-color: var(--primary-color); background: rgba(3,169,244,.06); }
   .solta span, .nota, .legenda { color: var(--secondary-text-color); font-size: 13px; line-height: 1.45; }
-  .resumo { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 12px; font-size: 14px; }
-  .resumo b { font-size: 18px; margin-right: 4px; }
-  .resumo .mudo { color: var(--secondary-text-color); }
   .bloco { margin-top: 16px; }
   .bloco h3 { margin: 0 0 4px; font-size: 15px; font-weight: 500; }
-  select { min-height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit; font: inherit; }
-  .previa { position: relative; margin-top: 10px; border-radius: 8px; overflow: hidden; background: #101010; line-height: 0; }
+  select { min-height: 36px; padding: 0 8px; border-radius: var(--co-r-campo); border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit; font: inherit; }
+  .previa { position: relative; margin-top: 10px; border-radius: var(--co-r-campo); overflow: hidden; background: #101010; line-height: 0; }
   .previa img { width: 100%; display: block; }
   .previa canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   .semimg { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; color: #aaa; font-size: 13px; line-height: 1.4; text-align: center; }
   .legenda i { display: inline-block; width: 14px; height: 3px; margin: 0 4px 3px 10px; vertical-align: middle; }
   .legenda i.l1 { background: rgb(255,70,70); } .legenda i.l2 { background: rgb(0,220,255); } .legenda i.l3 { background: rgb(255,210,80); height: 8px; width: 8px; border-radius: 50%; }
-  .colunas { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 24px; }
-  .colunas ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 2 160px; font-size: 14px; }
-  .colunas li { padding: 3px 0; break-inside: avoid; }
-  .colunas small { color: var(--secondary-text-color); margin-left: 6px; }
-  .colunas i.sem { color: var(--secondary-text-color); font-style: normal; font-size: 12px; }
   .acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
   .bt[disabled] { opacity: .45; cursor: default; }
-  .p4 { position: relative; margin-top: 10px; border-radius: 8px; overflow: hidden; background: #101010; touch-action: none; }
+  .p4 { position: relative; margin-top: 10px; border-radius: var(--co-r-campo); overflow: hidden; background: #101010; touch-action: none; }
   .p4 img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-drag: none; }
   .mk { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; cursor: grab; touch-action: none;
         background: rgba(3,169,244,.9); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.6); }
@@ -1781,11 +3638,8 @@ CoHousePanel.css = `
   .mk.sel, .ar.sel { outline: 3px solid #ffd27a; outline-offset: 2px; }
   .mk-ex { position: absolute; transform: translate(-50%, -50%); display: grid; gap: 1px; padding: 6px 10px; border-radius: 10px; cursor: move; touch-action: none;
            background: rgba(0,0,0,.55); border: 1.5px dashed rgba(255,255,255,.6); color: #fff; text-align: center; white-space: nowrap; font-size: 12px; }
-  .mk-ex b { font-weight: 600; } .mk-ex small { opacity: .7; font-size: 11px; }
-  .ops-pl { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+  .mk-ex b { font-weight: 600; } .mk-ex small { opacity: .7; font-size: 12px; }
   .ico-txt { display: flex; align-items: center; gap: 8px; } .ico-txt ha-icon { --mdc-icon-size: 22px; flex: none; } .ico-pick { display: block; }
-  .img-luz { display: flex; align-items: center; gap: 6px; min-width: 0; } .img-luz small { color: var(--secondary-text-color); font-size: 12px; flex: none; }
-  .img-luz input:focus { outline: 2px solid var(--primary-color); outline-offset: 0; }
   .grade4 { display: grid; grid-template-columns: minmax(0, 1fr) var(--lado-w, 400px); gap: 16px; align-items: start; }
   .ar { position: absolute; transform: translate(-50%, -50%); cursor: move; touch-action: none; border: 2px dashed rgba(255,210,80,.95); background: rgba(255,210,80,.10); box-sizing: border-box; }
   .ar.circ { aspect-ratio: 1; border-radius: 50%; border-color: rgba(120,220,140,.95); background: rgba(120,220,140,.10); }
@@ -1793,93 +3647,58 @@ CoHousePanel.css = `
   .ar.sel { border-style: solid; outline: none; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
   .ar .rot { position: absolute; left: 6px; top: 4px; font-size: 12px; font-weight: 600; color: #ffd250; text-shadow: 0 1px 2px #000; white-space: nowrap; pointer-events: none; }
   .ar.circ .rot { left: 50%; top: 50%; transform: translate(-50%, -50%); color: #78dc8c; }
+  .ar .rot { opacity: 0; transition: opacity .15s; } .ar.sel .rot, .ar:hover .rot, .ar:focus-visible .rot { opacity: 1; } /* nome da área só escolhida ou com o mouse: não cobre a planta */
   .ar .h { position: absolute; width: 12px; height: 12px; background: #ffd250; border: 2px solid #111; border-radius: 3px; touch-action: none; }
   .ar .h.a { left: -7px; top: -7px; cursor: nwse-resize; } .ar .h.b { right: -7px; top: -7px; cursor: nesw-resize; }
   .ar .h.c { left: -7px; bottom: -7px; cursor: nesw-resize; } .ar .h.d { right: -7px; bottom: -7px; cursor: nwse-resize; }
   .ar .h.r { right: -7px; top: 50%; margin-top: -7px; border-radius: 50%; background: #78dc8c; cursor: ew-resize; }
-  .lado { background: var(--secondary-background-color, rgba(0,0,0,.15)); border: 1px solid var(--divider-color); border-radius: 10px; padding: 14px; }
+  .lado { background: var(--secondary-background-color, rgba(0,0,0,.15)); border: 1px solid var(--divider-color); border-radius: var(--co-r-bloco); padding: 14px; }
   .lado h3 { margin: 0; font-size: 15px; font-weight: 500; } .lado > small { color: var(--secondary-text-color); font-size: 12px; word-break: break-all; }
+  .lado select { width: 100%; max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lado .g > small.sub-t { display: block; margin-top: 6px; }
   .lado .g { margin-top: 12px; } .lado .g > span { display: block; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 4px; }
-  .seg { display: flex; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
+  .seg { display: flex; border: 1px solid var(--divider-color); border-radius: var(--co-r-campo); overflow: hidden; }
+  .sg-base button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; } .sg-base ha-icon { --mdc-icon-size: 16px; }
+  .base-uso { display: flex; align-items: center; gap: 6px; margin-top: 6px; } .base-uso ha-icon { --mdc-icon-size: 16px; flex: none; }
   .seg button { flex: 1; padding: 7px 4px; border: 0; border-right: 1px solid var(--divider-color); background: none; color: inherit; font: 500 13px/1.2 inherit; cursor: pointer; }
   .seg button:last-child { border-right: 0; } .seg button.on { background: rgba(3,169,244,.2); color: var(--primary-color); }
   .linha { display: flex; gap: 8px; margin-top: 6px; } .linha label { flex: 1; display: grid; gap: 2px; } .linha small { color: var(--secondary-text-color); font-size: 12px; }
-  .lado input { width: 100%; box-sizing: border-box; min-height: 32px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit; padding: 0 8px; font: inherit; }
+  .lado input { width: 100%; box-sizing: border-box; min-height: 32px; border-radius: var(--co-r-campo); border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit; padding: 0 8px; font: inherit; }
   .lado .bts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .leg { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 12px; color: var(--secondary-text-color); }
   .leg i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -2px; border-radius: 50%; }
   .leg .l-ic { background: rgba(3,169,244,.9); } .leg .l-fa { border: 2px dashed #fff; } .leg .l-ar { border: 2px dashed #ffd250; border-radius: 3px; }
   @media (max-width: 900px) { .grade4 { grid-template-columns: 1fr; } }
   .mk:focus-visible { outline: 3px solid #ffd27a; outline-offset: 2px; }
-  .bt-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 16px; margin-top: 8px; }
-  .bt-l { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
-  .bt-l span { display: grid; min-width: 0; }
-  .bt-l b { font-weight: 500; font-size: 14px; }
-  .bt-l small { color: var(--secondary-text-color); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .aviso { margin-top: 16px; padding: 10px 12px; border-radius: 8px; background: rgba(255,193,7,.1); border: 1px solid rgba(255,193,7,.35); font-size: 13px; line-height: 1.45; }
-  .lig-lista { display: grid; gap: 6px; margin-top: 8px; }
-  .lig-l { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 2.2fr); gap: 12px; align-items: start;
-           padding: 10px 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
-  .lig-n { display: grid; gap: 2px; min-width: 0; }
-  .lig-n b { font-weight: 500; }
+  .aviso { margin-top: 16px; padding: 10px 12px; border-radius: var(--co-r-campo); background: rgba(255,193,7,.1); border: 1px solid rgba(255,193,7,.35); font-size: 13px; line-height: 1.45; }
   .lig-n small, .lig-c small { color: var(--secondary-text-color); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ops { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
   .op { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
-  .lig-cs { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
   .lig-c { display: grid; gap: 2px; min-width: 0; }
-  .lig-c span, .com-l span { font-size: 12px; color: var(--secondary-text-color); }
-  .pick { position: relative; }
-  .pick input { width: 100%; box-sizing: border-box; min-height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--divider-color);
+  .lig-c span { font-size: 12px; color: var(--secondary-text-color); }
+  .pick { position: relative; } .pick > .pick-i { display: none; } .insp .sec .pick > .pick-i { display: block; }
+  .pick input { width: 100%; box-sizing: border-box; min-height: 36px; padding: 0 10px; border-radius: var(--co-r-campo); border: 1px solid var(--divider-color);
                 background: var(--card-background-color); color: inherit; font: inherit; }
-  .pick input.ruim { border-color: var(--error-color, #db4437); }
-  .pick-l { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 2px); max-height: 280px; overflow: auto; border-radius: 8px;
+  .pick input.ruim { border-color: var(--co-erro-texto); }
+  .pick-l { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 2px); max-height: 280px; overflow: auto; border-radius: var(--co-r-campo);
             background: var(--card-background-color); border: 1px solid var(--divider-color); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
   .pick-l button { display: grid; width: 100%; padding: 7px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .pick-l button:hover, .pick-l button.on { background: rgba(3,169,244,.14); }
   .pick-l b { font-weight: 500; font-size: 14px; }
   .pick-l small { color: var(--secondary-text-color); font-size: 12px; }
   .pick-v { padding: 10px; color: var(--secondary-text-color); font-size: 13px; }
-  .lig-c small.erro { color: var(--error-color, #db4437); }
-  .com-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px 16px; margin-top: 8px; }
-  .com-l { display: grid; gap: 2px; }
+  .lig-c small.erro { color: var(--co-erro-texto); }
   @media (max-width: 900px) { .lig-l { grid-template-columns: 1fr; } .lig-cs { grid-template-columns: 1fr; } }
-  .passos li button { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-  .img-lista { display: grid; gap: 6px; margin-top: 8px; }
-  .img-l, .img-cab { display: grid; grid-template-columns: 112px minmax(0, 1fr) 200px minmax(160px, 240px) 130px 64px; gap: 10px; align-items: center;
            padding: 6px; border: 1px solid var(--divider-color); border-radius: 10px; }
-  .img-l.mudo { opacity: .55; }
-  .img-l img { width: 112px; height: 56px; object-fit: cover; border-radius: 6px; background: #101010; display: block; }
-  .img-ver { padding: 0; border: 0; background: none; cursor: zoom-in; border-radius: 6px; }
-  .img-ver:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-  .img-cab { padding: 0 6px; margin-bottom: 2px; font-size: 12px; color: var(--secondary-text-color); border: 0; }
-  .img-g { display: grid; gap: 6px; padding: 10px 12px 12px; border: 1px solid var(--divider-color); border-radius: 12px; background: rgba(127,127,127,.04); }
-  .img-g h4 { margin: 0 0 2px; font-size: 15px; font-weight: 500; } .img-g h4 small { color: var(--secondary-text-color); font-weight: 400; font-size: 12px; margin-left: 6px; }
-  .img-g.base { border-color: rgba(3,169,244,.5); } .img-g.nao { opacity: .85; }
-  .img-g .img-l { border-color: transparent; background: var(--card-background-color); }
   .img-sec { margin: 10px 0 0; font-size: 15px; font-weight: 500; } .img-sec small { color: var(--secondary-text-color); font-weight: 400; font-size: 12px; margin-left: 6px; }
-  .img-falta { margin: 4px 0; font-size: 13px; }
-  .vazio-c { color: var(--secondary-text-color); opacity: .5; padding-left: 4px; }
   .so-cel { display: none; }
   .como { margin: 4px 0 12px; padding-left: 20px; color: var(--secondary-text-color); font-size: 13px; line-height: 1.6; } .como b { color: var(--primary-text-color); font-weight: 500; }
   .zoom { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; align-content: center; gap: 10px; padding: 24px; background: rgba(0,0,0,.85); cursor: zoom-out; }
-  .zoom img { max-width: 100%; max-height: calc(100vh - 90px); border-radius: 8px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .zoom img { max-width: 100%; max-height: calc(100vh - 90px); border-radius: var(--co-r-campo); box-shadow: 0 10px 40px rgba(0,0,0,.6); }
   .zoom span { color: #ddd; font-size: 13px; }
-  .img-n { min-width: 0; display: grid; }
-  .img-n b { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .img-n small { color: var(--secondary-text-color); font-size: 12px; }
-  .img-l input { min-height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit; font: inherit; width: 100%; box-sizing: border-box; }
-  .img-l select { width: 100%; }
-  .x { min-height: 34px; border-radius: 8px; border: 1px solid var(--divider-color); background: none; color: var(--secondary-text-color); cursor: pointer; font: inherit; }
+  .x { min-height: 34px; border-radius: var(--co-r-campo); border: 1px solid var(--divider-color); background: none; color: var(--secondary-text-color); cursor: pointer; font: inherit; }
   .x.sim { color: #fff; background: var(--error-color, #db4437); border-color: transparent; }
   @media (max-width: 900px) {
-    .img-l { display: flex; flex-wrap: wrap; gap: 8px; }
-    .img-l img { width: 72px; height: 40px; flex: none; }
-    .img-n { flex: 1 1 calc(100% - 90px); }
-    .img-l select, .img-l input { flex: 1 1 calc(50% - 4px); width: auto; min-width: 0; }
-    .img-l > span { display: none; }
-    .img-cab { display: none; }
     .so-cel { display: inline; }
-    .img-l .img-luz, .img-l select { flex: 1 1 100%; }
     .x { flex: 0 0 64px; margin-left: auto; }
   }
   main.editor.larga { max-width: 1500px; }
@@ -1889,13 +3708,13 @@ CoHousePanel.css = `
   .lado-borda { position: absolute; left: -12px; top: 0; bottom: 0; width: 12px; cursor: col-resize; touch-action: none; }
   .lado-borda::after { content: ""; position: absolute; left: 4px; top: 50%; width: 4px; height: 44px; margin-top: -22px; border-radius: 2px; background: var(--divider-color); }
   .lado-borda:hover::after { background: var(--primary-color); }
-  .nome-luz { width: 100%; box-sizing: border-box; min-height: 34px; padding: 0 8px; margin: 0 0 0 -8px; border: 1px solid transparent; border-radius: 8px;
+  .nome-luz { width: 100%; box-sizing: border-box; min-height: 34px; padding: 0 8px; margin: 0 0 0 -8px; border: 1px solid transparent; border-radius: var(--co-r-campo);
               background: transparent; color: inherit; font: 500 16px/1.2 inherit; font-family: inherit; }
   .nome-luz:hover, .nome-luz:focus { border-color: var(--divider-color); background: var(--card-background-color); }
   .lado .sub-t { display: block; color: var(--secondary-text-color); font-size: 12px; overflow-wrap: anywhere; }
   .ths { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; max-height: 340px; overflow: auto; padding: 2px; }
-  .th { display: grid; align-content: start; padding: 0; border: 1.5px solid var(--divider-color); border-radius: 8px; overflow: hidden; background: none;
-        color: var(--secondary-text-color); font-size: 11px; line-height: 1.3; font-family: inherit; text-align: left; cursor: pointer; }
+  .th { display: grid; align-content: start; padding: 0; border: 1.5px solid var(--divider-color); border-radius: var(--co-r-campo); overflow: hidden; background: none;
+        color: var(--secondary-text-color); font-size: 12px; line-height: 1.3; font-family: inherit; text-align: left; cursor: pointer; }
   .th img { width: 100%; aspect-ratio: 2 / 1; object-fit: cover; display: block; background: #101010; }
   .th span { padding: 3px 6px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .th em { padding: 0 6px 4px; font-style: normal; color: #ffd27a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1905,45 +3724,91 @@ CoHousePanel.css = `
   .th:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
   .chk-l { font-size: 14px; }
   .sub { display: grid; gap: 8px; margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--divider-color); }
-  .rot-s, .cores-l > span { font-size: 12px; color: var(--secondary-text-color); }
-  .cores-l { display: grid; gap: 4px; }
-  .cores-l label { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 8px; align-items: center; }
-  .cores-l small { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .campo-ro { display: grid; gap: 2px; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: 8px; }
+  .rot-s { font-size: 12px; color: var(--secondary-text-color); }
+  .campo-ro { display: grid; gap: 2px; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: var(--co-r-campo); }
   .campo-ro b { font-weight: 500; word-break: break-all; } .campo-ro small { color: var(--secondary-text-color); font-size: 12px; }
   .mk.sem { background: rgba(219,68,55,.9); } .mk.novo { background: rgba(120,220,140,.95); }
   .ar.sem { border-color: rgba(219,68,55,.95); background: rgba(219,68,55,.12); }
+  .rb-mk { position: absolute; transform: translate(-50%, -50%); width: calc(34px * var(--e, 1)); height: calc(34px * var(--e, 1)); display: grid; place-items: center; border-radius: 50%;
+    background: rgba(20,22,26,.85); border: 2px solid var(--co-info); color: #fff; cursor: move; touch-action: none; z-index: 6; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+  .rb-mk ha-icon { --mdc-icon-size: calc(20px * var(--e, 1)); pointer-events: none; }
+  .rb-mk .h { position: absolute; right: -7px; bottom: -7px; width: 11px; height: 11px; background: #ffd250; border: 2px solid #111; border-radius: 3px; cursor: nwse-resize; touch-action: none; }
+  .p4.so-robo .rb-mk:not(.sel) .h { display: none; }
+  .rb-mk.sel { outline: 3px solid #ffc107; outline-offset: 2px; }
+  .rb-pin { position: absolute; transform: translate(-50%, -100%); min-width: 24px; height: 24px; padding: 0 5px; border-radius: 12px 12px 12px 0;
+    background: var(--co-calib); color: #fff; font: 700 13px/24px system-ui, sans-serif; text-align: center; z-index: 7; box-shadow: 0 1px 4px rgba(0,0,0,.6);
+    cursor: grab; touch-action: none; user-select: none; }
+  .rb-pin::after { content: ""; position: absolute; left: -2px; bottom: -3px; width: 6px; height: 6px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px var(--co-calib); }
+  .rb-pin.rb-falta { opacity: .6; outline: 2px dashed #b39ddb; outline-offset: 1px; }
+  .rb-pin.arrastando { cursor: grabbing; transform: translate(-50%, -100%) scale(1.15); }
+  .p4.so-robo .mk, .p4.so-robo .ar, .p4.so-robo .mk-ex, .p4.so-robo .kw { display: none; }
+  .rb-pin.teste { background: var(--co-ok-forte); }
+  .p4.marcando, .p4.marcando * { cursor: crosshair !important; }
+  .p4.marcando { outline: 3px dashed var(--co-calib); outline-offset: 2px; }
+  .rb-tab { display: grid; gap: 6px; margin: 6px 0; }
+  .rb-cima { width: 100%; margin-top: 10px; border-radius: var(--co-r-campo); overflow: hidden; background: #12151a; }
+  .rb-cima-svg { width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+  .rb-cima-robo { fill: #263238; stroke: var(--co-luz-claro); stroke-width: 3px; vector-effect: non-scaling-stroke; filter: drop-shadow(0 1px 3px rgba(0,0,0,.6)); }
+  .rb-cima-emo { text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  .rb-pisos { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+  .rb-pisos polygon { fill: rgba(79,195,247,.08); stroke: rgba(129,212,250,.7); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .rb-piso-rot .rc { display: none; } .rb-piso-rot.aperto .rl { display: none; } .rb-piso-rot.aperto .rc { display: inline; }
+  .rb-piso-rot { position: absolute; transform: translate(-50%, calc(-50% + var(--dy, 0px))); z-index: 4; pointer-events: none; padding: 1px 6px; border-radius: 999px;
+    background: rgba(0,0,0,.6); color: #e1f5fe; font: 600 12px/1.4 system-ui, sans-serif; white-space: nowrap; }
+  .rb-salas { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin-top: 6px; }
+  .rb-reserva > summary { cursor: pointer; color: var(--secondary-text-color); font-size: 13px; }
+  .resumo1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 12px; font-size: 15px; }
+  .resumo1 .ok-t { color: var(--co-ok-texto); font-weight: 700; }
+  .cam-l { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 13px; color: var(--secondary-text-color); }
+  .conferir > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; color: var(--primary-color); font-weight: 500; }
+  .pos-ex > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; color: var(--primary-color); font-weight: 500; font-size: 13px; }
+  .rb-ajustes, .rb-manual { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--divider-color); }
+  .rb-ajustes > summary, .rb-manual > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; color: var(--primary-color); font-weight: 500; }
+  .rb-ajustes[open] > summary, .rb-manual[open] > summary { margin-bottom: 6px; }
+  .mais-ap > summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; gap: 8px; color: var(--primary-color); font-weight: 500; }
+  .mais-ap > summary small { color: var(--secondary-text-color); font-weight: 400; } .mais-ap[open] > summary { margin-bottom: 6px; }
+  .bt.sec.perigo { background: none; color: var(--co-erro-texto); border: 1px solid var(--error-color, #db4437); }
+  .rb-aj { display: grid; grid-template-columns: 1fr 120px 48px; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0; }
+  .rb-aj input { width: 100%; } .rb-aj b { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; }
+  .rb-salas label { display: grid; grid-template-columns: 1fr 58px; align-items: center; gap: 6px; font-size: 13px; }
+  .rb-salas input { width: 100%; box-sizing: border-box; }
+  .rb-lin { display: grid; grid-template-columns: 18px 64px 64px auto auto; gap: 6px; align-items: end; padding: 4px; border-radius: var(--co-r-campo); }
+  .rb-lin.on { background: rgba(124,77,255,.18); }
+  .rb-lin label { display: grid; } .rb-lin input { width: 100%; box-sizing: border-box; }
+  .bt.mini { padding: 6px 8px; font-size: 12px; min-height: 34px; }
+  .ok-t { color: var(--co-ok-texto); }
   .kw { position: absolute; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; cursor: move; touch-action: none; white-space: nowrap;
         color: #fff; font-weight: 800; font-size: 13px; text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.7); border: 1.5px dashed rgba(255,255,255,.5); border-radius: 8px;
         --mdc-icon-size: 16px; }
-  .kw ha-icon { color: #ffb300; filter: drop-shadow(0 1px 2px rgba(0,0,0,.9)); }
+  .kw ha-icon { color: var(--co-luz); filter: drop-shadow(0 1px 2px rgba(0,0,0,.9)); }
   .kw.fundo { background: rgba(255,152,0,.92); color: #1b1206; text-shadow: none; border-radius: 999px; }
   .kw.fundo ha-icon { color: #1b1206; filter: none; }
   .kw.sem { opacity: .7; }
-  .kw.estado ha-icon { color: #4fc3f7; }
-  .kw.fundo.estado { background: rgba(3,169,244,.9); color: #fff; }
-  .kw.fundo.estado ha-icon { color: #fff; }
+  .kw.kw-estado ha-icon { color: var(--co-info); }
+  .kw.fundo.kw-estado { background: rgba(3,169,244,.9); color: #fff; }
+  .kw.fundo.kw-estado ha-icon { color: #fff; }
   .kw.inativo { opacity: .5; }
   .kw .emo { font-size: calc(16px * var(--e, 1)); line-height: 1; text-shadow: none; filter: drop-shadow(0 1px 2px rgba(0,0,0,.85)); }
   .kw.pulsa .emo { animation: co-pulsa 1.6s ease-in-out infinite; }
-  textarea.modelo { width: 100%; box-sizing: border-box; min-height: 110px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--divider-color);
+  textarea.modelo { width: 100%; box-sizing: border-box; min-height: 110px; padding: 8px 10px; border-radius: var(--co-r-campo); border: 1px solid var(--divider-color);
     background: var(--card-background-color); color: inherit; font: 15px/1.5 inherit; font-family: inherit; resize: vertical; }
   textarea.modelo:focus { outline: 2px solid var(--primary-color); outline-offset: 0; }
   .ins { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
   .ins span { font-size: 12px; color: var(--secondary-text-color); }
-  .ins button { min-height: 30px; padding: 0 10px; border-radius: 15px; border: 1px solid var(--divider-color); background: none; color: var(--primary-color); font: 500 12px/1 inherit; font-family: inherit; cursor: pointer; }
+  .ins button { min-height: 30px; padding: 0 10px; border-radius: 18px; border: 1px solid var(--divider-color); background: none; color: var(--primary-color); font: 500 12px/1 inherit; font-family: inherit; cursor: pointer; }
   .ins button:hover { background: rgba(3,169,244,.1); }
   .emos { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; margin: 6px 0 8px; }
-  .emos button { height: 40px; border: 1px solid var(--divider-color); border-radius: 8px; background: none; font-size: 21px; line-height: 1; cursor: pointer; }
+  .emos button { height: 40px; border: 1px solid var(--divider-color); border-radius: var(--co-r-campo); background: none; font-size: 21px; line-height: 1; cursor: pointer; }
   .emos button.on { border-color: var(--primary-color); background: rgba(3,169,244,.18); box-shadow: inset 0 0 0 1px var(--primary-color); }
   .emos button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
   .kw.pulsa ha-icon { animation: co-pulsa 1.6s ease-in-out infinite; }
   @keyframes co-pulsa { 50% { opacity: .35; } }
-  @media (prefers-reduced-motion: reduce) { .kw.pulsa ha-icon { animation: none; } }
+  .mk.pisca, .kw.pisca { animation: co-novo 1.1s ease-out infinite; z-index: 60; }
+  @keyframes co-novo { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary-color) 85%, transparent); } 100% { box-shadow: 0 0 0 16px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .kw.pulsa ha-icon { animation: none; } .mk.pisca, .kw.pisca { animation: none; box-shadow: 0 0 0 4px var(--primary-color); } }
   .kw.sel, .mk-ex.sel { outline: 3px solid #ffd27a; outline-offset: 2px; }
   .mk-ex .h, .kw .h { position: absolute; right: -7px; bottom: -7px; width: 11px; height: 11px; background: #ffd250; border: 2px solid #111; border-radius: 3px; cursor: nwse-resize; touch-action: none; }
   .leg .l-sem { background: rgba(219,68,55,.9); } .leg .l-nv { background: rgba(120,220,140,.95); } .leg .l-h { background: #ffd250; border-radius: 3px; }
-  .ops-pl { margin-top: 10px; }
   .mais h3 { margin: 0 0 4px; font-size: 15px; font-weight: 500; }
   .lado .txt { min-height: 36px; }
   .lado input[type=checkbox] { width: auto; min-height: 0; margin: 0; flex: none; }
@@ -1952,22 +3817,457 @@ CoHousePanel.css = `
   @media (max-width: 900px) { .lado-borda { display: none; } }
   .barra .esp { flex: 1; }
   .mk-ex { font-size: calc(12px * var(--e, 1)); padding: calc(6px * var(--e, 1)) calc(10px * var(--e, 1)); border-radius: calc(10px * var(--e, 1)); }
-  .mk-ex small { font-size: calc(11px * var(--e, 1)); }
+  .mk-ex small { font-size: calc(12px * var(--e, 1)); }
   .mk-ex .hh { font-size: calc(16px * var(--e, 1)); font-weight: 800; line-height: 1.15; }
   .mk-ex .linha-l { display: flex; gap: .8em; justify-content: center; }
   .mk-ex.sem-fundo { background: rgba(0,0,0,.12); text-shadow: 0 1px 3px #000, 0 0 6px rgba(0,0,0,.6); }
   .kw { font-size: calc(13px * var(--e, 1)); --mdc-icon-size: calc(16px * var(--e, 1)); }
   .kw .h.gira { right: auto; bottom: auto; left: 50%; top: -20px; margin-left: -6px; border-radius: 50%; background: #78dc8c; cursor: grab; }
   .kw .h.gira::after { content: ""; position: absolute; left: 3px; top: 9px; width: 2px; height: 8px; background: #78dc8c; }
-  .falta { margin: 8px 0 0; padding: 7px 10px; border-radius: 8px; background: rgba(219,68,55,.12); color: var(--error-color, #db4437); font-size: 13px; line-height: 1.4; }
+  .falta { margin: 8px 0 0; padding: 7px 10px; border-radius: var(--co-r-campo); background: rgba(219,68,55,.12); color: var(--co-erro-texto); font-size: 13px; line-height: 1.4; }
   .chks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
   .vers { display: grid; gap: 6px; margin: 6px 0 14px; }
-  .ver-l { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: 8px; }
+  .ver-l { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border: 1px solid var(--divider-color); border-radius: var(--co-r-campo); }
   .ver-l span { display: grid; } .ver-l b { font-weight: 500; } .ver-l small { color: var(--secondary-text-color); font-size: 12px; }
   .bt.perigo { background: var(--error-color, #db4437); color: #fff; border-color: transparent; }
-  .ok { color: var(--success-color, #43a047); }
-  .erro { color: var(--error-color, #db4437); }
+  .ok { color: var(--co-ok-texto); }
+  .erro { color: var(--co-erro-texto); }
   @media (max-width: 600px) { main.editor { padding: 8px; } .etapa { padding: 12px; } }
+
+  /* barra fixa do editor (0.17) */
+  .barra-ed { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; box-sizing: border-box;
+              background: var(--card-background-color, var(--primary-background-color)); border-bottom: 1px solid var(--divider-color); }
+  .barra-ed .esp { flex: 1; }
+  .cam-l { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--secondary-text-color); font-size: 13px; }
+  .abas { display: flex; gap: 4px; flex-wrap: wrap; }
+  .aba { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid transparent; background: none;
+         color: var(--secondary-text-color); font: 500 14px/1 inherit; cursor: pointer; }
+  .aba b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--divider-color); color: var(--primary-text-color); font-size: 12px; }
+  .aba:hover { color: var(--primary-text-color); }
+  .aba.on { color: var(--primary-text-color); border-color: var(--primary-color); }
+  .aba.on b { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .aba:focus-visible, .it:focus-visible, .mi:focus-visible, .volta:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .estado { font-size: 13px; color: var(--secondary-text-color); white-space: nowrap; }
+  .estado.sujo { color: var(--co-aviso-texto); font-weight: 500; }
+  .estado.erro { color: var(--co-erro-texto); font-weight: 500; }
+  .bt.ic { width: 36px; padding: 0; justify-content: center; --mdc-icon-size: 20px; }
+  .bt ha-icon { --mdc-icon-size: 18px; }
+  .bt.mini { min-height: 30px; padding: 0 10px; font-size: 13px; }
+  .bt.perigo { background: var(--error-color, #db4437); color: #fff; border-color: transparent; }
+  .faixa { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border-radius: var(--co-r-bloco); font-size: 14px;
+           border: 1px solid var(--warning-color, #ffa600); background: rgba(255,166,0,.08); }
+  .faixa.erro-f { border-color: var(--co-erro-texto); background: rgba(219,68,55,.08); }
+  .selo { display: inline-block; padding: 1px 6px; border-radius: 8px; background: var(--primary-color); color: var(--text-primary-color, #fff); font-size: 12px; font-weight: 600; }
+  .aviso { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--co-aviso-texto); font-size: 14px; }
+  .lado h3, .it-x b, .ver-l b { overflow-wrap: anywhere; }
+  /* diálogo e gaveta de versões */
+  .dlg-fundo { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.5); }
+  .dlg { max-width: 460px; width: 100%; padding: 20px; border-radius: var(--co-r-bloco); background: var(--card-background-color, #1c1c1c);
+         box-shadow: 0 12px 40px rgba(0,0,0,.45); }
+  .dlg h2 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
+  .dlg p { margin: 0 0 16px; color: var(--secondary-text-color); line-height: 1.45; }
+  .dlg .bts { display: flex; flex-direction: column; gap: 8px; }
+  .dlg .bts .bt { justify-content: center; min-height: 40px; }
+  .gaveta-fundo { position: fixed; inset: 0; z-index: 44; background: rgba(0,0,0,.35); }
+  .gaveta { position: fixed; z-index: 45; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); overflow: auto; padding: 16px; box-sizing: border-box;
+            background: var(--card-background-color, #1c1c1c); border-left: 1px solid var(--divider-color); box-shadow: -8px 0 30px rgba(0,0,0,.35); }
+  .gaveta-topo { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  .gaveta-topo h3 { margin: 0; font-size: 16px; font-weight: 500; }
+  .vers { display: grid; gap: 6px; margin-top: 10px; }
+  .ver-l { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--divider-color); }
+  .ver-l span { display: grid; gap: 2px; } .ver-l small { color: var(--secondary-text-color); font-size: 12px; }
+  /* menu Adicionar, legenda e itens da planta */
+  .menu-w { position: relative; }
+  .menu { position: absolute; z-index: 35; top: calc(100% + 6px); left: 0; min-width: 280px; padding: 6px; border-radius: var(--co-r-bloco); display: grid; gap: 2px;
+          background: var(--card-background-color, #1c1c1c); border: 1px solid var(--divider-color); box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .mi { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: var(--co-r-campo); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .mi:hover, .it:hover { background: rgba(127,127,127,.12); }
+  .mi span, .it span { display: grid; gap: 2px; min-width: 0; } .mi small, .it small { color: var(--secondary-text-color); font-size: 12px; }
+  .mi ha-icon, .it ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color); flex: none; }
+  .leg-pop { position: absolute; z-index: 6; top: 8px; left: 8px; display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--co-r-bloco); font-size: 12px; line-height: 1.3;
+             background: rgba(0,0,0,.78); color: #fff; }
+  .leg-pop span { display: flex; align-items: center; gap: 8px; } .leg-pop ha-icon { --mdc-icon-size: 14px; }
+  .leg-pop i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .leg-pop .l-ic { background: rgba(3,169,244,.9); border: 2px solid #fff; } .leg-pop .l-sem { background: var(--error-color, #db4437); border: 2px solid #fff; }
+  .leg-pop .l-nv { background: var(--warning-color, #ffa600); border: 2px solid #fff; } .leg-pop .l-ar { border: 2px dashed rgba(255,210,80,.95); border-radius: 3px; }
+  .leg-pop .l-fa { border: 2px dashed #fff; } .leg-pop .l-h { background: #ffd250; border: 2px solid #111; border-radius: 3px; }
+  .lado .g { margin-top: 14px; } .lado .g > span { display: block; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--secondary-text-color); }
+  .its { display: grid; gap: 2px; margin-top: 6px; }
+  .it { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border: 0; border-radius: var(--co-r-campo); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .it b { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .it.falta ha-icon { color: var(--co-erro-texto); }
+  .it-x { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; }
+  .it-x span { display: grid; min-width: 0; } .it-x small { color: var(--secondary-text-color); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+  .volta { display: inline-flex; align-items: center; gap: 2px; margin: 0 0 8px -6px; padding: 4px 6px; border: 0; border-radius: var(--co-r-campo); background: none;
+           color: var(--primary-color); font: 500 13px/1 inherit; cursor: pointer; --mdc-icon-size: 18px; }
+  .sub-t { color: var(--secondary-text-color); font-size: 12px; }
+  .quebrada { position: relative; } .quebrada img { opacity: .25; }
+  .quebrada::after { content: "não abre"; position: absolute; inset: auto 0 4px; text-align: center; font: 600 12px/1.2 system-ui, sans-serif; color: var(--co-erro-texto); }
+  @media (max-width: 700px) { .barra-ed { padding: 6px 8px; } .aba { padding: 0 8px; } .estado { order: 9; width: 100%; } }
+
+  .p4 .mk:focus-visible, .p4 .ar:focus-visible, .p4 .mk-ex:focus-visible, .p4 .kw:focus-visible, .p4 .rb-mk:focus-visible, .zoom:focus-visible { outline: 3px solid #ffd27a; outline-offset: 3px; }
+  /* toque (sem mouse): alvos de 44 px; no computador fica a densidade de sempre */
+  @media (pointer: coarse) {
+    .bt, .aba, select, .seg button, .it, .mi, .volta, .x, .th, .lado input { min-height: 44px; }
+    .bt.ic { width: 44px; }
+    .p4 .mk::after { content: ""; position: absolute; inset: -11px; border-radius: 50%; }
+  }
+
+  /* ===== editor (0.18): barra única, área de trabalho no centro, painel à direita ===== */
+  main.editor { max-width: none; margin: 0; padding: 0; height: calc(100% - 52px); height: calc(100dvh - 52px); display: flex; flex-direction: column; }
+  main.editor > .corpo { flex: 1 1 0; }
+  .top { display: flex; align-items: center; gap: 6px; height: 52px; padding: 0 10px 0 4px; box-sizing: border-box; min-width: 0;
+         background: var(--app-header-background-color, var(--card-background-color)); color: var(--app-header-text-color, var(--primary-text-color)); border-bottom: 1px solid var(--divider-color); }
+  .top ha-menu-button { flex: none; }
+  .ib { display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; border: 0; background: none; color: inherit; cursor: pointer; --mdc-icon-size: 20px; }
+  .ib:hover:not([disabled]) { background: rgba(127,127,127,.16); } .ib[disabled] { opacity: .35; cursor: default; }
+  .ib:focus-visible, .aba:focus-visible, .itab:focus-visible, .chipf:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  .casa { display: flex; flex-direction: column; line-height: 1.15; margin: 0 6px 0 2px; min-width: 0; max-width: 220px; }
+  .casa b { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .casa small { opacity: .7; font-size: 12px; }
+  .top .abas { display: flex; gap: 2px; padding: 3px; margin: 0 0 0 6px; background: rgba(127,127,127,.08); border: 1px solid var(--divider-color); border-radius: 999px; }
+  .top .aba { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px 0 5px; border: 0; border-radius: 999px; background: none; color: inherit; opacity: .78; cursor: pointer; white-space: nowrap; font-weight: 500; font-size: 14px; line-height: 1; }
+  .top .aba i { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-weight: 600; font-size: 11px; line-height: 1; font-style: normal; background: rgba(127,127,127,.2); --mdc-icon-size: 14px; }
+  .top .aba.feita i { background: rgba(67,160,71,.24); color: var(--co-ok-texto); }
+  .top .aba.on { opacity: 1; background: rgba(3,169,244,.18); } .top .aba.on i { background: var(--primary-color); color: #fff; }
+  .top .esp { flex: 1; min-width: 8px; }
+  .top .estado { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 0 0; font-size: 12.5px; opacity: .8; white-space: nowrap; }
+  .top .estado i { width: 8px; height: 8px; border-radius: 50%; background: var(--co-ok-forte); flex: none; }
+  .top .estado.sujo { opacity: 1; color: var(--co-aviso-texto); } .top .estado.sujo i { background: var(--co-alerta); }
+  .top .estado.erro { opacity: 1; color: var(--co-erro-texto); } .top .estado.erro i { background: var(--error-color, #db4437); }
+  .top .estado.andando i { background: var(--primary-color); }
+  .top .sep { width: 1px; height: 24px; background: var(--divider-color); margin: 0 4px; flex: none; }
+  .top .bt { height: 34px; min-height: 34px; padding: 0 14px; --mdc-icon-size: 18px; flex: none; }
+  .bt.neu { background: transparent; color: inherit; border: 1px solid var(--divider-color); }
+  .bt.pri { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .bt.pri[disabled] { opacity: .45; }
+  .bt.larga, select.larga { width: 100%; justify-content: center; }
+  .bt.mini { min-height: 30px; padding: 0 12px; font-size: 13px; }
+  .faixas { padding: 8px 12px 0; display: grid; gap: 6px; } .faixas > * { margin: 0; }
+  .ed-msg { padding: 20px; overflow: auto; } section.etapa.ed-msg { margin: 20px; }
+  .corpo { display: grid; grid-template-columns: minmax(0, 1fr) var(--insp, 360px); min-height: 0; position: relative; }
+  .corpo.fechado { grid-template-columns: minmax(0, 1fr) 0; } .corpo.fechado .insp { display: none; }
+  .trab { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; background: #0b0b0b; color: #e6e6e6; }
+  .palco-w { position: relative; container-type: size; min-height: 0; min-width: 0; }
+  .palco-rol { position: absolute; inset: 0; overflow: auto; display: flex; padding: 58px 20px 20px; box-sizing: border-box; scrollbar-width: thin; }
+  .palco { margin: auto; flex: none; width: calc(min(100cqw - 40px, (100cqh - 78px) * var(--r, 2)) * var(--z, 1)); }
+  .palco .p4 { margin: 0; width: 100%; border-radius: 6px; box-shadow: 0 0 0 1px rgba(255,255,255,.07); }
+  .fl { position: absolute; z-index: 6; display: flex; align-items: center; gap: 4px; padding: 4px; background: rgba(28,28,28,.92); border: 1px solid rgba(255,255,255,.12);
+          border-radius: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.45); color: #eee; }
+  .fl .bt { height: 32px; min-height: 32px; border: 0; padding: 0 12px; }
+  .fl .ib { width: 32px; height: 32px; border-radius: 8px; }
+  .fl.ferr { top: 10px; left: 10px; } .fl.zoomb { bottom: 10px; right: 10px; } .fl.abre-insp { top: 10px; right: 10px; width: 40px; height: 40px; padding: 0; border-radius: 10px; }
+  .zoom-v { min-width: 44px; text-align: center; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
+  .fl.ferr .menu { position: absolute; top: calc(100% + 6px); left: 0; }
+  .status { display: flex; align-items: center; gap: 18px; min-height: 34px; padding: 0 14px; border-top: 1px solid rgba(255,255,255,.08); background: #141414;
+            color: #a8a8a8; font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .status b { color: #eee; font-weight: 500; } .status > span:first-child, .status .dica-s { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .status .leg { display: flex; gap: 14px; margin: 0 0 0 auto; flex-wrap: nowrap; flex: none; }
+  .status .leg span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; background: var(--c); border: var(--b, 0); box-sizing: border-box; }
+  .insp { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; border-left: 1px solid var(--divider-color); background: var(--card-background-color); }
+  .insp .lado-borda { left: -6px; width: 12px; z-index: 3; }
+  .itabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px 0 10px; border-bottom: 1px solid var(--divider-color); }
+  .itab { height: 38px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--secondary-text-color); font-weight: 500; font-size: 14px; line-height: 38px; cursor: pointer; }
+  .itab.on { color: var(--primary-text-color); border-bottom-color: var(--primary-color); } .itab[disabled] { cursor: default; opacity: .5; }
+  span.itab { cursor: default; }
+  .itabs .ib { margin-left: auto; width: 32px; height: 32px; color: var(--secondary-text-color); }
+  .irol { overflow: auto; min-height: 0; scrollbar-width: thin; }
+  /* o quadro de propriedades vira seções separadas por linhas, sem caixa dentro de caixa */
+  .insp .lado { background: none; border: 0; border-radius: 0; padding: 4px 14px 24px; }
+  .insp .lado > .g, .insp .lado > details.g { margin: 0 -14px; padding: 12px 14px; border-top: 1px solid var(--divider-color); }
+  .insp .lado > .g > span:first-child { font-weight: 500; font-size: var(--co-f-rotulo); line-height: 1.2; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 8px; }
+  .insp .lado > .bts { margin: 0 -14px; padding: 14px 14px 0; border-top: 1px solid var(--divider-color); }
+  .insp .lado > .nome-luz, .insp .lado > h3 { margin-top: 10px; }
+  .insp .lado > .sub-t, .insp .lado > small.sub-t { margin-bottom: 12px; }
+  .insp .lado.itens > h3 { margin-top: 4px; }
+  .busca-it, .busca-img { width: 100%; box-sizing: border-box; min-height: 36px; margin: 10px 0 8px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--divider-color);
+                          background: rgba(127,127,127,.06); color: inherit; font: inherit; }
+  .busca-img { width: 220px; margin: 0; }
+  .sec { border-top: 1px solid var(--divider-color); padding: 12px 14px 14px; margin: 0; }
+  .irol > .sec:first-child, .irol > .prev + .sec { border-top: 0; }
+  .sec h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; font-weight: 500; font-size: var(--co-f-rotulo); line-height: 1.2; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); }
+  details.sec > summary { cursor: pointer; font-weight: 500; font-size: var(--co-f-rotulo); line-height: 1.2; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); }
+  details.sec[open] > summary { margin-bottom: 10px; }
+  .sec .nota, .sec .dica { margin: 0 0 8px; } .dica { font-size: 12.5px; color: var(--secondary-text-color); line-height: 1.45; margin: 8px 0 0; }
+  .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 13px; margin: 0; }
+  .kv dt { color: var(--secondary-text-color); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { padding: 2px 8px; border-radius: 999px; font-weight: 500; font-size: 12px; line-height: 1.4; letter-spacing: 0; text-transform: none; }
+  .tag.ok { background: rgba(102,187,106,.18); color: var(--co-ok-texto); }
+  .bts1 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; justify-content: center; }
+  .sec .bts1 { justify-content: flex-start; }
+  /* etapa 1 */
+  .corpo.cheio { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .onb { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px; align-items: center; max-width: 980px; width: 100%; }
+  .onb h1 { font-size: 30px; font-weight: 600; margin: 0 0 8px; letter-spacing: -.01em; line-height: 1.2; }
+  .onb-a > p { color: var(--secondary-text-color); margin: 0 0 22px; font-size: 15px; line-height: 1.45; }
+  .onb .onb-solta { width: 100%; border: 1.5px dashed rgba(79,195,247,.55); border-radius: 16px; background: rgba(3,155,229,.06); color: inherit; }
+  .onb .onb-solta span { color: var(--secondary-text-color); }
+  .onb-a > p.onb-alt { margin: 16px 0 0; font-size: 13.5px; }
+  .lnk { border: 0; background: none; padding: 0; color: var(--primary-color); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .lnk:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 4px; }
+  .onb-trilha { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
+  .onb-trilha li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: center; }
+  .onb-trilha i { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 600; background: rgba(127,127,127,.16); }
+  .onb-trilha li.agora i { background: var(--primary-color); color: #fff; }
+  .onb-trilha b { display: block; font-weight: 500; } .onb-trilha small { color: var(--secondary-text-color); font-size: 13px; }
+  @media (max-width: 700px) { .onb { grid-template-columns: 1fr; gap: 24px; } .onb h1 { font-size: 24px; } }
+  .centro1 { position: absolute; inset: 0; display: grid; place-items: center; align-content: safe center; gap: 16px; padding: 24px; overflow: auto; }
+  .centro1 .previa { width: min(100%, (100cqh - 220px) * 2); margin: 0; border-radius: 6px; box-shadow: 0 0 0 1px rgba(255,255,255,.07); }
+  .cartao1 { display: grid; justify-items: center; gap: 4px; padding: 14px 22px; border-radius: 14px; background: rgba(28,28,28,.92); border: 1px solid rgba(255,255,255,.12); text-align: center; color: #eee; }
+  .cartao1 b { font-size: 17px; font-weight: 500; } .cartao1 small { color: #a8a8a8; font-size: 12.5px; }
+  .ok { display: inline-flex; align-items: center; gap: 6px; color: var(--co-robo-claro); font-size: 13px; --mdc-icon-size: 18px; }
+  .cartao1 .bt.neu, .fl .bt.neu { color: var(--primary-color); border-color: rgba(255,255,255,.18); }
+  .solta.grande { width: min(560px, 100%); box-sizing: border-box; padding: 40px 24px; justify-items: center; --mdc-icon-size: 40px; color: #ddd; border-color: rgba(255,255,255,.2); }
+  .solta.grande ha-icon { color: var(--primary-color); } .solta.grande span { color: #a8a8a8; }
+  .solta-area.sobre { outline: 2px dashed var(--primary-color); outline-offset: -8px; }
+  /* etapa 2 */
+  .tabw { overflow: auto; min-height: 0; padding: 14px 18px 24px; scrollbar-width: thin; }
+  .tb { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; } .tb .esp { flex: 1; }
+  .chipf .n { font-size: var(--co-f-legenda, 12px); font-weight: 500; opacity: .75; margin-left: 2px; }
+  .chipf { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--divider-color); background: none; color: var(--secondary-text-color); font-size: 13px; line-height: 1; cursor: pointer; }
+  .chipf.on { background: rgba(3,169,244,.18); color: var(--primary-text-color); border-color: transparent; } .chipf b { color: var(--primary-text-color); font-weight: 500; margin-left: 6px; }
+  .corpo.imgs .trab { background: var(--primary-background-color); color: var(--primary-text-color); }
+  .tabw .aviso { color: var(--primary-text-color); } .tabw .nota { color: var(--secondary-text-color); }
+  .busca-limpar[hidden], .busca-vazia[hidden] { display: none !important; }
+  .busca-limpar { flex: none; width: 32px; height: 32px; margin: -6px -6px -6px 0; }
+  .prev { position: relative; display: block; box-sizing: border-box; width: calc(100% - 28px); margin: 14px; padding: 0; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; background: #000; cursor: zoom-in; }
+  .prev img { width: 100%; display: block; } .prev span { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: rgba(0,0,0,.6); color: #fff; --mdc-icon-size: 16px; }
+  .abas-sel { display: none; }
+  .palco { container-type: inline-size; --mk: clamp(13px, 2.3cqw, 24px); }
+  .palco .mk { width: var(--mk); height: var(--mk); margin: calc(var(--mk) / -2) 0 0 calc(var(--mk) / -2); display: grid; place-items: center; color: #fff; box-sizing: border-box; border-width: 1.5px; }
+  .palco .mk ha-icon { --mdc-icon-size: calc(var(--mk) * .62); pointer-events: none; }
+  .palco .mk::before { content: ""; position: absolute; inset: -8px; border-radius: 50%; }
+  .vers { position: relative; display: grid; gap: 0; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .vers::before { content: ""; position: absolute; left: 6px; top: 18px; bottom: 18px; width: 2px; background: var(--divider-color); }
+  .ver-l { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0 10px 24px !important; border: 0 !important; border-bottom: 1px solid rgba(127,127,127,.12) !important; border-radius: 0 !important; background: none !important; }
+  .ver-l::before { content: ""; position: absolute; left: 1px; top: 50%; width: 8px; height: 8px; margin-top: -6px; border-radius: 50%; border: 2px solid #777; background: var(--card-background-color); }
+  .ver-l.atual::before { background: var(--co-ok-forte); border-color: var(--co-ok-forte); }
+  .ver-l b { font-weight: 500; } .ver-l small { display: block; color: var(--secondary-text-color); font-size: 12px; }
+  .ver-l .bt { min-height: 32px; font-size: 13px; }
+  .insp .cab { display: flex; align-items: center; gap: 10px; margin: 10px 0 12px; }
+  .insp .cab .av { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 10px; background: rgba(3,169,244,.16); color: var(--primary-color); --mdc-icon-size: 20px; }
+  .insp .cab .nm { flex: 1; min-width: 0; } .insp .cab .nome-luz, .insp .cab h3 { margin: 0 0 0 -8px; }
+  .insp .cab .sub-t { margin: 0 !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mais-w { position: relative; flex: none; } .menu.mais { position: absolute; right: 0; top: calc(100% + 4px); left: auto; z-index: 8; width: 250px; }
+  .mi.perigo b, .mi.perigo ha-icon { color: var(--co-erro-texto); }
+  .insp .cab .av.rb { background: rgba(46,125,50,.2); color: var(--co-ok-texto); }
+  .ok-box { display: flex; gap: 10px; align-items: center; padding: 10px; border-radius: 10px; background: rgba(102,187,106,.08); border: 1px solid rgba(102,187,106,.25); --mdc-icon-size: 22px; }
+  .ok-box ha-icon { color: var(--co-ok-texto); flex: none; } .ok-box b { display: block; font-size: 13.5px; font-weight: 500; } .ok-box small { font-size: 12px; color: var(--secondary-text-color); }
+  .ok-box.am { background: rgba(255,167,38,.08); border-color: rgba(255,167,38,.3); } .ok-box.am ha-icon { color: var(--co-aviso-texto); }
+  .tag.am { background: rgba(255,167,38,.18); color: var(--co-aviso-texto); }
+  .bts2 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } .bts2 .bt { min-height: 32px; font-size: 13px; --mdc-icon-size: 16px; }
+  .lnk { margin: 10px 0 0; font-size: 12.5px; color: var(--secondary-text-color); }
+  .link { border: 0; background: none; padding: 0; color: var(--primary-color); font: inherit; cursor: pointer; text-transform: none; letter-spacing: 0; }
+  .g > span .link { font-size: 12.5px; float: right; }
+  .rb-salas { display: grid; gap: 0; } .rb-salas label.cm { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(127,127,127,.12); }
+  .rb-salas label.cm span { font-size: 13.5px; color: var(--primary-text-color); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rb-salas label.cm small { color: var(--secondary-text-color); font-size: 12px; } .rb-salas input { min-height: 30px; text-align: center; }
+  .rb-salas label.cm.aviso span { color: var(--co-aviso-texto); } .aviso-t { color: var(--co-aviso-texto) !important; margin-top: 8px; }
+  .passos { display: grid; gap: 4px; margin-top: 8px; }
+  .pas { display: flex; gap: 10px; padding: 8px 0; } .pas > i { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; font-style: normal; border: 1.5px solid var(--divider-color); color: var(--secondary-text-color); --mdc-icon-size: 15px; }
+  .pas > div { flex: 1; min-width: 0; } .pas b { display: block; font-size: 13.5px; font-weight: 500; } .pas b small { color: var(--secondary-text-color); font-weight: 400; } .pas > div > small { display: block; font-size: 12px; color: var(--secondary-text-color); }
+  .pas.ok > i { background: var(--co-robo); border-color: transparent; color: #fff; }
+  .pas.at { background: rgba(171,71,188,.08); border-radius: 10px; padding: 8px; margin: 0 -8px; } .pas.at > i { background: #ab47bc; border-color: transparent; color: #fff; }
+  .pas .xy { display: flex; gap: 8px; margin-top: 6px; } .pas .xy label { flex: 1; display: flex; align-items: center; gap: 6px; } .pas .xy small { color: var(--secondary-text-color); font-size: 12px; } .pas .xy input { min-height: 30px; }
+  .pas .pbt { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .robo-ed details.rb-reserva { margin-top: 12px; } .robo-ed details > summary { cursor: pointer; }
+  .insp .lado > details.g > summary { font-size: var(--co-f-rotulo); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); }
+  .insp .lado > details.g[open] > summary { margin-bottom: 10px; }
+  .insp .cab .nome-luz { border-color: transparent; background: transparent; } .insp .cab .nome-luz:hover, .insp .cab .nome-luz:focus { border-color: var(--divider-color); }
+  .opcs { display: grid; gap: 6px; } .opc { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px; border-radius: 10px; border: 1px solid var(--divider-color); background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; --mdc-icon-size: 20px; }
+  .opc ha-icon { color: var(--secondary-text-color); margin-top: 1px; } .opc b { display: block; font-weight: 500; font-size: 14px; } .opc small { display: block; color: var(--secondary-text-color); font-size: 12px; }
+  .opc.on { border-color: var(--primary-color); background: rgba(3,169,244,.1); } .opc.on ha-icon { color: var(--primary-color); } .opc[disabled] { opacity: .5; cursor: default; }
+  @media (max-width: 1100px) { .status .dica-s { display: none; } .casa { display: none; } }
+  @media (max-width: 600px) {
+    .top { gap: 2px; padding-right: 6px; } .top .abas { display: none; } .abas-sel { display: block; flex: none; width: auto; max-width: 160px; min-height: 34px; margin-left: 2px; border-radius: 999px; padding: 0 10px; background: rgba(3,169,244,.16); border-color: transparent; color: inherit; font-weight: 500; }
+    .top .ib { width: 32px; height: 32px; } .top .estado { margin: 0 2px; } .fl.zoomb .zoom-v { display: none; }
+    .palco-rol { padding: 54px 8px 8px; } .palco { width: calc(min(100cqw - 16px, (100cqh - 62px) * var(--r, 2)) * var(--z, 1)); }
+  }
+  @media (max-width: 900px) {
+    .top .aba:not(.on) span, .top .estado span, .top .bt span { display: none; }
+    .top .aba { padding: 0 6px; } .top .aba.on { padding-right: 12px; } .top .bt { width: 34px; padding: 0; justify-content: center; } .top .sep { display: none; }
+    .corpo { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr); } .corpo.fechado { grid-template-rows: minmax(0, 1fr) 0; }
+    .insp { border-left: 0; border-top: 1px solid var(--divider-color); } .insp .lado-borda { display: none; }
+    .status .leg { display: none; } .busca-img { width: 100%; order: 9; }
+  }
+  /* celular deitado (pouca altura): painel ao lado, como no tablet; embaixo ele deixava a planta minúscula */
+  @media (max-height: 500px) and (orientation: landscape) {
+    .corpo { grid-template-columns: minmax(0, 1fr) min(300px, 42vw); grid-template-rows: minmax(0, 1fr); }
+    .corpo.fechado { grid-template-columns: minmax(0, 1fr) 0; grid-template-rows: minmax(0, 1fr); }
+    .insp { border-top: 0; border-left: 1px solid var(--divider-color); }
+    .status { display: none; }
+  }
+
+  /* PX-CSS:INICIO — gerado de layout/projeto/editor.css (protótipo aprovado) por gera_px.py */
+.insp .cab { display: flex; gap: 10px; align-items: center; padding: 14px 14px 10px; }
+.insp .cab .av { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: rgba(3,169,244,.16); color: var(--primary-color); flex: none; }
+.insp .cab .nm { flex: 1; min-width: 0; }
+.insp .cab input { width: 100%; font: 500 16px/1.2 Roboto, sans-serif; color: var(--primary-text-color); background: none; border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; margin-left: -6px; }
+.insp .cab small { display: block; color: var(--secondary-text-color); font-size: 12px; }
+.insp .sec { border-top: 1px solid var(--divider-color); padding: 12px 14px 14px; }
+.insp .sec h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; font: 500 11.5px/1 Roboto, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); }
+.insp .sec h4 a { text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--primary-color); font-weight: 400; }
+.insp .sec.fech h4 { margin: 0; } .insp .sec.fech h4 span.v { text-transform: none; letter-spacing: 0; color: var(--primary-text-color); font-size: 13px; font-weight: 400; }
+.insp .campo { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px; border: 1px solid var(--divider-color); border-radius: 8px; background: rgba(255,255,255,.03); min-width: 0; }
+.insp .campo span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .insp .campo ha-icon { color: var(--secondary-text-color); }
+.insp .lbl { font-size: 12px; color: var(--secondary-text-color); margin: 10px 0 6px; }
+.insp .chk { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 13px; }
+.insp .chk i { width: 16px; height: 16px; border: 1.5px solid #888; border-radius: 4px; }
+.insp .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
+.insp .seg button { height: 34px; border: 0; border-left: 1px solid var(--divider-color); background: none; color: var(--primary-text-color); font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.insp .seg button:first-child { border-left: 0; } .insp .seg button.on { background: rgba(3,169,244,.18); color: var(--primary-color); font-weight: 500; }
+.insp .seg ha-icon { --mdc-icon-size: 16px; }
+.insp .mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+/* biblioteca de imagens (13/12/2026): grade de miniaturas; o uso de cada uma logo abaixo do nome */
+.bib-dica { margin: 4px 0 12px; }
+.bib { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
+.bib-c { display: grid; padding: 0; border: 1px solid var(--divider-color); border-radius: var(--co-r-bloco); overflow: hidden; background: var(--card-background-color); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bib-c:hover { border-color: var(--secondary-text-color); }
+.bib-c:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.bib-c.on { border-color: var(--primary-color); box-shadow: inset 0 0 0 1px var(--primary-color); }
+.bib-c.mudo img { opacity: .55; }
+.bib-c.quebrada { border-style: dashed; }
+.bib-c img { width: 100%; aspect-ratio: 2 / 1; object-fit: cover; display: block; background: #000; }
+.bib-n { display: grid; gap: 2px; padding: 6px 8px 8px; min-width: 0; }
+.bib-n b { font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bib-n small { font-size: 12px; color: var(--primary-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bib-n small.nao { color: var(--secondary-text-color); }
+.selo.rgb { background: var(--co-info, var(--primary-color)); vertical-align: 1px; }
+.bib-uso { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 10px; border: 1px solid var(--divider-color); border-radius: var(--co-r-campo); background: none; color: var(--primary-text-color); font: inherit; text-align: left; cursor: pointer; }
+.bib-uso:hover { border-color: var(--primary-color); }
+.bib-uso:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.bib-uso span { display: grid; gap: 2px; min-width: 0; } .bib-uso b { font-weight: 500; font-size: 14px; overflow-wrap: anywhere; }
+.bib-uso small { font-size: 12px; color: var(--secondary-text-color); }
+.bib-uso ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color); }
+@media (max-width: 600px) { .bib { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
+.insp .th { position: relative; display: grid; align-content: start; border-radius: 6px; overflow: hidden; border: 1px solid var(--divider-color); background: #000; }
+.insp .th img { width: 100%; aspect-ratio: 2 / 1; height: auto; object-fit: cover; display: block; }
+.insp .th.on { border: 2px solid var(--primary-color); }
+.insp .th[hidden] { display: none; }
+@media (min-width: 601px) and (min-height: 501px) { .palco.com-faixa { width: calc(min(100cqw - 40px, (100cqh - 78px - 40px) * var(--r, 2)) * var(--z, 1)); } } /* 40 = faixa (34) + espaço (6) */
+/* tela baixa (celular deitado): a faixa sobe para a linha das ferramentas, à direita delas; a planta fica do tamanho cheio */
+.faixa-prev.fp-alto { display: none; }
+@media (min-width: 601px) and (max-height: 500px) { .palco > .faixa-prev { display: none; }
+  .palco-w > .faixa-prev.fp-alto { display: flex; position: absolute; z-index: 5; top: 18px; right: 10px; max-width: calc(100% - 250px); justify-content: safe flex-end; margin: 0; }
+  .faixa-prev.fp-alto .fp-ref .fp-t { display: none; } .faixa-prev.fp-alto .fp-ref { padding: 0 7px; } } /* celular: a planta já rola na altura */
+.faixa-prev { display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 34px; margin: 0 0 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.faixa-prev.ilha { justify-content: center; }
+.faixa-prev .fp-g { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex: none; }
+@media (max-width: 600px) { .faixa-prev { height: auto; min-height: 34px; flex-wrap: wrap; overflow: visible; } .faixa-prev .fp-g { flex-wrap: wrap; flex: 0 1 auto; min-width: 0; } } /* celular em pé: a planta já rola na altura; a faixa quebra a linha */
+.faixa-prev .fp-ref, .faixa-prev .fp-med { display: inline-flex; align-items: center; gap: 4px; height: 28px; box-sizing: border-box; padding: 0 10px; border-radius: 999px; font-size: 12px; white-space: nowrap; --mdc-icon-size: 16px; }
+.faixa-prev .fp-ref { color: var(--secondary-text-color); border: 1px dashed var(--divider-color); opacity: .7; background: none; font: inherit; font-size: 12px; }
+.faixa-prev button.fp-ref { cursor: pointer; } .faixa-prev button.fp-ref:hover, .faixa-prev button.fp-ref.sel { opacity: 1; } .faixa-prev .fp-ref.sel { outline: 3px solid #ffd27a; outline-offset: 2px; }
+.faixa-prev .fp-med { color: var(--primary-text-color); background: rgba(255,255,255,.06); border: 1px solid var(--divider-color); cursor: pointer; font: inherit; font-size: 12px; }
+.faixa-prev .fp-med ha-icon { color: var(--co-luz); }
+.faixa-prev .fp-med.sel { outline: 3px solid #ffd27a; outline-offset: 2px; }
+.faixa-prev .fp-med.pisca { animation: co-novo 1.1s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .faixa-prev .fp-med.pisca { animation: none; box-shadow: 0 0 0 4px var(--primary-color); } }
+.insp .grp.grp-excl.destaque { background: color-mix(in srgb, var(--primary-color) 18%, transparent); transition: background .3s; }
+.insp .esc-l { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
+.insp .esc-l li { border: 1px solid var(--divider-color); border-radius: 8px; font-size: 13px; }
+.insp .esc-r { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 10px; }
+.insp .esc-l { grid-template-columns: minmax(0, 1fr); } .insp .esc-l li { min-width: 0; }
+.insp .esc-c { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0 10px 10px; } .insp .esc-c .sub-t { white-space: normal; overflow-wrap: anywhere; } .insp small.esc-c { display: block; color: var(--secondary-text-color); font-size: 12px; }
+.insp .esc-c .falta { margin: 0; }
+.insp .esc-cor { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12px; color: var(--secondary-text-color); }
+.insp .esc-cor select { min-height: 36px; }
+.insp .esc-l b { white-space: nowrap; font-weight: 500; color: var(--primary-color); }
+.insp .esc-l span:not(.selo) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.insp .esc-l small { color: var(--secondary-text-color); font-size: 12px; white-space: nowrap; }
+.insp .esc-l .x { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 0; background: none; color: var(--secondary-text-color); cursor: pointer; border-radius: 8px; padding: 0; }
+.insp .esc-l .x:hover { color: var(--primary-text-color); background: rgba(127,127,127,.12); }
+.insp .esc-l .x ha-icon { --mdc-icon-size: 18px; }
+.insp .th.on::after { content: attr(data-n); position: absolute; top: 3px; right: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--primary-color); color: #fff; font-size: 11px; display: grid; place-items: center; }
+.insp .th span { padding: 3px 5px 4px; font-size: 12px; line-height: 1.3; color: var(--primary-text-color); background: var(--card-background-color); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: calc(2 * 1.3em + 7px); } /* nome em até 2 linhas, embaixo da imagem */
+.insp .busca-th-c { margin: 0 0 8px; height: 40px; } .insp .busca-th-c input { flex: 1; background: none; border: 0; color: inherit; font: inherit; outline: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; width: auto; } .insp .busca-th-c:focus-within { border-color: var(--primary-color); }
+.insp .dica { font-size: 12px; color: var(--secondary-text-color); margin-top: 8px; }
+.insp .busca { margin: 12px 14px 6px; }
+.insp .grp { padding: 12px 14px 4px; font: 500 11.5px/1 Roboto, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: var(--secondary-text-color); display: flex; justify-content: space-between; }
+.insp .it { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; min-height: 38px; padding: 4px 14px; border: 0; background: none; text-align: left; }
+.insp .it.it-exc { padding-right: 6px; } .insp .it .mais-w { flex: none; margin-left: auto; }
+.insp .it.on { background: rgba(3,169,244,.14); box-shadow: inset 3px 0 0 var(--primary-color); }
+.insp .it ha-icon { color: var(--secondary-text-color); flex: none; } .insp .it span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; } /* nome longo quebra em mais linhas */
+.insp .it small { color: var(--secondary-text-color); font-size: 12px; flex: none; max-width: 45%; text-align: right; overflow-wrap: anywhere; }
+.insp button.th { padding: 0; cursor: pointer; color: #fff; font: inherit; text-align: left; }
+.insp .th em { display: none; }
+.insp .th.rgb::before { content: "RGB"; position: absolute; top: 3px; left: 3px; padding: 0 5px; border-radius: 8px; background: var(--co-info, var(--primary-color)); color: #fff; font-size: 12px; font-weight: 500; line-height: 16px; }
+.insp .it { color: var(--primary-text-color); cursor: pointer; font: inherit; border-radius: 0; }
+.insp .it.on small, .insp .it:hover { background-color: rgba(255,255,255,.03); }
+.insp .lado { padding: 0 !important; }
+.insp .lado > .g, .insp .lado > h3, .insp .lado > .sub-t, .insp .lado > .bts, .insp .lado > p, .insp .lado > details.g { margin-left: 14px; margin-right: 14px; }
+.insp .lado > details.mais-ap > summary { min-height: 36px; display: flex; align-items: center; gap: 8px; } .insp .lado > details.mais-ap > summary small { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; }
+.insp .lado > details.mais-ap > .g { margin: 12px 0 0; padding: 12px 0 0; border-top: 1px solid var(--divider-color); }
+.insp .lado > details.mais-ap > .g > span:first-child { font-weight: 500; font-size: var(--co-f-rotulo); line-height: 1.2; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 8px; }
+.insp .sec .g { margin-top: 10px; } .insp .sec .sub { margin-top: 6px; }
+.insp .sec .linha { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fl .sep { width: 1px; height: 24px; background: var(--divider-color); flex: none; }
+.mk.clima { background: rgba(0,150,136,.95) !important; } /* ar-condicionado: não usar a classe "ar" (é das áreas) */
+
+/* campo de entidade com o desenho do .campo do protótipo (ícone · entidade · seta); a busca continua a mesma */
+.insp .sec .lig-c { display: block; } .insp .sec .lig-c > span { display: block; font-size: 12px; color: var(--secondary-text-color); margin: 10px 0 6px; }
+.insp .sec > .lig-c:nth-child(2) > span { display: none; }
+.insp .sec .pick-i { position: absolute; left: 10px; top: 11px; color: var(--secondary-text-color); pointer-events: none; z-index: 1; }
+.insp .sec .pick::after { content: ""; position: absolute; right: 14px; top: 16px; width: 7px; height: 7px; border-right: 1.5px solid var(--secondary-text-color); border-bottom: 1.5px solid var(--secondary-text-color); transform: rotate(45deg); pointer-events: none; }
+.insp .sec .pick input { height: 40px; min-height: 40px; padding: 0 30px 0 36px; border-radius: 8px; background: rgba(255,255,255,.03); font-size: 14px; }
+.insp .sec .lig-c > small:not(.erro) { display: none; }
+/* aba Imagens como a tabela do protótipo (.tab): linhas baixas, grupos sem caixa, miniatura 72×36 */
+.tabw .tb .busca-c { height: 34px; width: 200px; } .tabw .tb .busca-c input { flex: 1; background: none; border: 0; color: inherit; font: inherit; outline: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; width: auto; }
+.insp .bts2 { display: flex; gap: 8px; margin-top: 10px; } .insp .bts2 .bt { height: 32px; font-size: 13px; } .insp .bts2 .bt.sim { background: rgba(219,68,55,.2); }
+.insp .prev { margin: 14px; border-radius: 8px; overflow: hidden; border: 1px solid var(--divider-color); display: block; padding: 0; }
+.insp .prev img { width: 100%; display: block; }
+.tabw .campo { display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--divider-color); border-radius: 8px; background: rgba(255,255,255,.03); } .tabw .campo ha-icon { color: var(--secondary-text-color); }
+.insp .bts2 .bt { background: none; border: 1px solid var(--divider-color); color: var(--primary-text-color); font-weight: 400; }
+.insp .tag { text-transform: none; letter-spacing: 0; font-size: 12px; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
+.insp .tag.ok { background: rgba(102,187,106,.18); color: var(--co-ok-texto); } .insp .tag.am { background: rgba(255,167,38,.18); color: var(--co-aviso-texto); }
+.insp .ok-box { display: flex; gap: 10px; align-items: center; padding: 10px; border-radius: 10px; background: rgba(102,187,106,.08); border: 1px solid rgba(102,187,106,.25); }
+.insp .ok-box ha-icon { color: var(--co-ok-texto); } .insp .ok-box b { display: block; font-size: 13.5px; font-weight: 500; } .insp .ok-box small { font-size: 12px; color: var(--secondary-text-color); }
+.insp .bts2 { display: flex; gap: 8px; margin-top: 10px; } .insp .bts2 .bt { height: 32px; font-size: 13px; }
+.insp .lnk { margin-top: 10px; font-size: 12.5px; color: var(--secondary-text-color); } .insp .lnk a { color: var(--primary-color); }
+.insp .cm { display: flex; justify-content: space-between; padding: 7px 0; font-size: 13.5px; font-variant-numeric: tabular-nums; border-bottom: 1px solid rgba(255,255,255,.05); } .insp .cm small { color: var(--secondary-text-color); }
+.insp .cm.aviso small { color: var(--co-aviso-texto); }
+.insp .pas { display: flex; gap: 10px; padding: 8px 0; } .insp .pas > i { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 12px Roboto; font-style: normal; border: 1.5px solid var(--divider-color); color: var(--secondary-text-color); }
+.insp .pas.ok > i { background: var(--co-robo); border-color: transparent; color: #fff; } .insp .pas.ok > i ha-icon { --mdc-icon-size: 15px; }
+.insp .pas.at > i { background: #ab47bc; border-color: transparent; color: #fff; } .insp .pas b { display: block; font-size: 13.5px; font-weight: 500; } .insp .pas small { font-size: 12px; color: var(--secondary-text-color); }
+.insp .pas .pbt { margin-top: 6px; } .insp .pas .pbt .bt { height: 30px; font-size: 12.5px; }
+.insp .pas.at { background: rgba(171,71,188,.08); border-radius: 10px; padding: 8px; margin: 0 -8px; }
+.insp .robo-ed select[data-c="entidade"] { width: 100%; height: 40px; border-radius: 8px; border: 1px solid var(--divider-color); background: rgba(255,255,255,.03); color: inherit; font: inherit; padding: 0 10px; }
+.insp .ok-box.am { background: rgba(255,167,38,.08); border-color: rgba(255,167,38,.25); } .insp .ok-box.am ha-icon { color: var(--co-aviso-texto); }
+.insp .lnk a { cursor: pointer; } .insp .sec h4 a { cursor: pointer; }
+.insp .bts2 .bt.pri { background: var(--primary-color); border-color: transparent; color: #fff; font-weight: 500; }
+.insp .so-cel { display: none; }
+@media (max-width: 600px) { /* protótipo: planta em cima, painel como folha embaixo, zoom no alto */
+  .corpo, .corpo.fechado { grid-template-rows: auto minmax(0, 1fr); }
+  .trab { grid-template-rows: auto; } .status { display: none; }
+  .centro1 { position: relative; inset: auto; padding: 16px 12px; } /* sem isso, a escolha do .sh3d ficava com 0 px de altura */
+  .palco-w { container-type: inline-size; } .palco-rol { position: relative; inset: auto; padding: 52px 8px 10px; }
+  .palco { width: calc((100cqw - 16px) * var(--z, 1)); }
+  .fl.zoomb { bottom: auto; top: 10px; right: 10px; } .fl.zoomb .zoom-v { display: inline-grid; }
+  .insp { border-top: 1px solid var(--divider-color); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px rgba(0,0,0,.4); grid-template-rows: auto auto 1fr; }
+  .insp .so-cel { display: block; } .insp .alca { width: 36px; height: 4px; border-radius: 2px; background: #555; margin: 8px auto 0; }
+}
+/* aba Imagens no celular em pé: a lista rola em cima e o painel da imagem escolhida fica embaixo, com altura própria
+   (antes a lista ocupava tudo e o painel ficava com 0 px: tocar numa imagem não mostrava nada) */
+@media (max-width: 600px) {
+  .corpo.imgs, .corpo.imgs.fechado { grid-template-rows: minmax(0, 1fr) auto; }
+  .corpo.imgs .trab { overflow: auto; min-height: 0; }
+  .corpo.imgs .insp { max-height: 48vh; min-height: 120px; }
+}
+/* menus do olho e da legenda: presos ao quadro da planta, abrem logo abaixo da barra de ferramentas (antes iam para baixo
+   do quadro, fora da tela); a altura máxima cabe na planta e o resto rola */
+.palco-w > .menu-fl { --topo-menu: 60px; top: var(--topo-menu); box-sizing: border-box;
+  min-width: min(294px, 100%); max-height: calc(100% - var(--topo-menu) - 10px); overflow-y: auto; overscroll-behavior: contain; }
+/* toque (celular e tablet): botões da barra de cima e da planta com alvo de dedo; no celular estreito o estado sai
+   (o Salvar aceso já diz que há mudança) para tudo caber sem cortar */
+@media (pointer: coarse) {
+  .top .ib, .top .bt { width: 40px; height: 40px; min-height: 40px; } .top .bt { padding: 0; justify-content: center; }
+  .fl .ib { width: 40px; height: 40px; } .fl .bt { min-height: 40px; }
+}
+@media (pointer: coarse) and (min-width: 901px) { .top .bt { width: auto; padding: 0 14px; } }
+@media (max-width: 480px) {
+  .top .estado { display: none; } .abas-sel { max-width: 124px; } .fl.zoomb .zoom-v { display: none; }
+  .top .ib, .top .bt { width: 38px; height: 38px; min-height: 38px; }
+}
+  /* PX-CSS:FIM */
 `;
 
 if (!customElements.get("co-house-panel")) customElements.define("co-house-panel", CoHousePanel);

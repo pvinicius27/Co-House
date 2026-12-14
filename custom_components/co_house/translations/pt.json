@@ -6,6 +6,9 @@
         "description": "Dê um nome para a casa. A configuração dela fica em /config/co_dados/co_house/.",
         "data": {
           "nome": "Nome da casa"
+        },
+        "data_description": {
+          "nome": "Aparece na barra lateral e no card. Os arquivos da casa ficam em /config/co_dados/co_house/<nome em minúsculas>/."
         }
       }
     },
