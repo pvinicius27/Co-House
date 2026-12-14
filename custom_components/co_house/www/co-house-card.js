@@ -647,7 +647,7 @@ class CoHouseCard extends HTMLElement {
   _preCarregar() {
     if (typeof Image === "undefined") return; // fora do navegador (testes)
     const urls = new Set();
-    for (const l of this._layerDefinitions()) [l.on, l.map, ...Object.values(l.images || {})].filter(Boolean).forEach((u) => urls.add(this._versioned(u)));
+    for (const l of this._layerDefinitions()) [l.on, l.map, l.mapBase, ...Object.values(l.images || {})].filter(Boolean).forEach((u) => urls.add(this._versioned(u)));
     const fila = [...urls], vez = (this._preVez = (this._preVez || 0) + 1);
     this._imgsPre = [];
     const proxima = () => {
@@ -1327,10 +1327,20 @@ class CoHouseCard extends HTMLElement {
     // se escolhe no controle nativo do HA. A chave antiga "rgb_effects" da configuração é aceita e ignorada.
     return `
       <div class="rgb-layer" style="opacity:${level.toFixed(3)};">
-        <img src="${this._escapeHtml(this._versioned(layer.map))}" alt="">
+        ${this._rgbMapaHtml(layer)}
         <div class="rgb-tint" style="background:${view.color};"></div>
       </div>
     `;
+  }
+
+  // Mapa do Led RGB. Sem map_base: a imagem já é só a luz (fundo preto). Com map_base (15/12/2026): a imagem é a foto
+  // da casa com o Led aceso (lido como mapBase); o card tira dela a planta apagada (diferença = o que a luz acrescentou, inclusive o que
+  // vaza para outro cômodo) e corta o chiado bem fraco do render (filtro: abaixo de 4% vira preto).
+  _rgbMapaHtml(layer) {
+    const src = this._escapeHtml(this._versioned(layer.map));
+    if (!layer.mapBase) return `<img src="${src}" alt="">`;
+    return `<svg class="rgb-defs" aria-hidden="true" focusable="false"><filter id="co-rgb-limpa" color-interpolation-filters="sRGB"><feComponentTransfer>${["R", "G", "B"].map((c) => `<feFunc${c} type="linear" slope="1.0417" intercept="-0.0417"/>`).join("")}</feComponentTransfer></filter></svg>
+        <div class="rgb-dif"><img src="${this._escapeHtml(this._versioned(layer.mapBase))}" alt=""><img class="rgb-acesa" src="${src}" alt=""></div>`;
   }
 
   _renderLayers() {
@@ -4036,7 +4046,11 @@ class CoHouseCard extends HTMLElement {
           -webkit-user-drag: none;
         }
 
-        .rgb-tint {
+${this._layerDefinitions().some((l) => l.mapBase) ? `        .rgb-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+        .rgb-dif { position: absolute; inset: 0; isolation: isolate; filter: url(#co-rgb-limpa); }
+        .rgb-dif .rgb-acesa { mix-blend-mode: difference; }
+
+` : ""}        .rgb-tint {
           position: absolute;
           inset: 0;
           mix-blend-mode: multiply;

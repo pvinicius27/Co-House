@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1
+- Led RGB pela foto da casa acesa: na aba Imagens, uma imagem marcada RGB pode ser "A casa com a luz acesa" (o card tira
+  a planta apagada e pinta só o que a luz acrescentou, inclusive o que vaza para outro cômodo; o chiado fraco do render
+  é cortado) ou "Só a luz, fundo preto" (o mapa pronto, como antes). Não precisa mais gerar o mapa à parte.
+  Configurações antigas não mudam.
+- Aba Imagens: a busca não redesenha mais a tela enquanto se digita (a letra não "volta"); botão "Apagar as N mostradas"
+  (segue o filtro e a busca, pede confirmação; as salvas só são apagadas ao salvar, com "Não apagar" e desfazer).
+- Projeto 3D: a vista de cima 2D é opcional. Ao importar o .sh3d, a máscara do piso sai sempre e a vista fica guardada,
+  fora das Imagens; "Gerar" mostra na hora (sem pedir o arquivo de novo) e "Não usar" esconde. Casas que já usam a vista
+  continuam iguais.
+
 ## 1.0.0
 Primeira versão estável: marco antes das variações sazonais da planta.
 

@@ -1,6 +1,6 @@
 """Constantes do Co-House."""
 DOMAIN = "co_house"
-VERSAO = "1.0.0"
+VERSAO = "1.0.1"
 
 CONF_CASA = "casa"  # identificador da casa (pasta em /config/co_dados/co_house/<casa>)
 CONF_NOME = "nome"  # nome mostrado ("Apartamento")

@@ -52,7 +52,12 @@ Requer Home Assistant 2025.1 ou mais novo.
   - `Render_Luz Cozinha.png` → luz "Luz Cozinha";
   - `Render_Luz Sala - Amarela.png`, `- Neutra`, `- Branca` → a mesma luz em cores;
   - `Render_Led Quarto - Mapa.png` → mapa de luz RGB (a luz RGB acesa em branco: Led, lâmpada ou luminária; o card pinta na cor).
-- Para o Led RGB, renderize o Led **branco**; para luz com cores, uma imagem por cor e um `input_select` com os mesmos nomes.
+- Para o Led RGB, renderize o Led **branco** e marque a imagem como **Imagem RGB** (aba Imagens). Ela pode ser a casa
+  inteira com o Led aceso (o Co-House tira a planta apagada e pinta só o que a luz acrescentou, até o que ela ilumina
+  em outro cômodo) ou só a luz com o resto preto (um mapa pronto): escolha em "Esta imagem é".
+- Para luz com cores, uma imagem por cor e um `input_select` com os mesmos nomes.
+- A **vista de cima 2D** (fundo do mapa do robô) é opcional: sai do projeto do Sweet Home e fica guardada; para usar,
+  toque em **Gerar** no Projeto 3D.
 
 ## Card em outro painel
 ```yaml
