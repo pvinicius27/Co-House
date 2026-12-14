@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+- Aba Planta: escolher a entidade de um botão não fecha mais as Propriedades. Entidade que já é de outro botão junta os
+  dois num só (como antes), agora com aviso e o botão escolhido (Ctrl+Z separa).
+- Busca da lista de Itens volta a esconder o que não casa.
+- Renomear um botão para um nome que já existe agora avisa (antes voltava ao nome antigo sem dizer nada).
+
 ## 1.0.3
 - Botão aceita aparelhos e atalhos, além de luz: ar-condicionado (toque abre o controle do ar), cortina/persiana/portão
   (ligado = aberta), TV/som, umidificador, cena (toque executa) e script. Fechadura e alarme ficam de fora de propósito.

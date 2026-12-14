@@ -881,7 +881,17 @@ class CoHousePanel extends HTMLElement {
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(aplicar); // a planta mede o tamanho depois de desenhar
   }
 
+  // 14/12/2026: redesenho pedido NO MEIO de outro (trocar o HTML tira o campo em foco, e o navegador manda o "change"
+  // dele, que roda a ação e pede outro redesenho) espera o atual terminar e roda depois. Sem isso o desenho de fora
+  // terminava por último com o estado velho (ex.: escolher a entidade fechava as Propriedades).
   _render() {
+    if (this._desenhando) { this._redesenhar = true; return; }
+    this._desenhando = true;
+    try { this._render0(); } finally { this._desenhando = false; }
+    if (this._redesenhar) { this._redesenhar = false; this._render(); }
+  }
+
+  _render0() {
     if (!this._hass) return;
     const nome = this._nome || "Casa";
     const editar = this._modo === "editar" && !!this._cfg;
@@ -3473,6 +3483,13 @@ class CoHousePanel extends HTMLElement {
     delete this._lig.luzes[n];
   }
 
+  // Lista de botões como está AGORA (o _gerado só é refeito no redesenho, que pode ter sido adiado)
+  _listaAgora() {
+    if (!this._baseWH) return this._gerado?.lista || [];
+    try { return CoHouseGerar.planta(this._cfgTrabalho(), this._pastaImagens(), this._baseWH[0], this._baseWH[1], this._botoes, { todas: true, sugestoes: this._autoPos || {} }).lista; }
+    catch (e) { return this._gerado?.lista || []; }
+  }
+
   _renomearLuz(velho, novo) {
     if (!novo || novo === velho || this._luzesDaPlanta().some((l) => l.nome === novo)) return false;
     this._lig.luzes[novo] = this._lig.luzes[velho] || {};
@@ -3590,7 +3607,12 @@ class CoHousePanel extends HTMLElement {
     if (a === "segurar") { this._botao(this._sel).hold = el.value || ""; this._render(); return true; }
     if (a === "luz-nome") {
       const velho = el.dataset.l, novo = el.value.trim();
-      if (!this._renomearLuz(velho, novo)) el.value = velho;
+      if (!this._renomearLuz(velho, novo)) {
+        el.value = velho;
+        const outro = novo && novo !== velho ? this._listaAgora().find((b) => b.luz === novo || b.nome === novo) : null;
+        if (novo && novo !== velho) this._avisar(outro?.oculto ? `Já existe um botão "${novo}", em Excluídos (lista de Itens): traga de volta lá ou use outro nome.`
+          : `Já existe um botão ou luz com o nome "${novo}". Use outro nome.`);
+      }
       this._render();
       return true;
     }
@@ -3611,7 +3633,7 @@ class CoHousePanel extends HTMLElement {
         const b = { luz: l, chave: v };
         for (const [k, e] of Object.entries(this._esc)) if (e.tipo === "mapa" && (e.luz || "").trim() === l) this._porNoBotao(b, k);
         this._render();
-        const nb = this._gerado?.lista.find((x) => x.luz === l);
+        const nb = this._listaAgora().find((x) => x.luz === l);
         if (nb && nb.chave !== this._sel) { this._sel = nb.chave; this._render(); }
         this._avisar(`${coNome(this._hass.states[v], v)} liga e desliga. A imagem RGB foi para o Controle RGB: escolha a lâmpada que dá a cor (abre ao segurar o botão).`);
         return true;
@@ -3620,7 +3642,10 @@ class CoHousePanel extends HTMLElement {
       if (c === "entity") { this._trocarEntidade(l, v); this._completarRgb(l); }
       else { this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}), [c]: v }; delete this._lig.luzes[l].origem; }
       this._render();
-      const b = this._gerado?.lista.find((x) => x.luz === l); // o botão desta luz pode ter mudado de chave
+      // o botão desta luz pode ter mudado de chave; entidade que já era de outro botão junta os dois num só (fica escolhido)
+      const agora = this._listaAgora();
+      const b = agora.find((x) => x.luz === l) || (c === "entity" && v ? agora.find((x) => x.chave === v && !x.oculto) : null);
+      if (b && b.luz !== l && c === "entity") this._avisar(`${coNome(this._hass.states[v], v)} já estava no botão "${b.nome}": os dois viraram um botão só. Desfaça (Ctrl+Z) para separar.`);
       if (b && b.chave !== this._sel) { this._sel = b.chave; this._render(); }
       return true;
     }
@@ -4272,6 +4297,7 @@ CoHousePanel.css = `
   .corpo.imgs .trab { background: var(--primary-background-color); color: var(--primary-text-color); }
   .tabw .aviso { color: var(--primary-text-color); } .tabw .nota { color: var(--secondary-text-color); }
   .busca-limpar[hidden], .busca-vazia[hidden] { display: none !important; }
+  .lado.itens > .it[hidden], .lado.itens > .grp[hidden] { display: none !important; }
   .busca-limpar { flex: none; width: 32px; height: 32px; margin: -6px -6px -6px 0; }
   .prev { position: relative; display: block; box-sizing: border-box; width: calc(100% - 28px); margin: 14px; padding: 0; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; background: #000; cursor: zoom-in; }
   .prev img { width: 100%; display: block; } .prev span { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: rgba(0,0,0,.6); color: #fff; --mdc-icon-size: 16px; }
