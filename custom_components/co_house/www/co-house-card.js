@@ -503,6 +503,9 @@ function coRoboDoCoVacuum(robos, entidade) {
   return (Array.isArray(robos) ? robos : []).find((x) => x && entidade && (x.entidade === entidade || x.entidade_origem === entidade)) || null;
 }
 
+// Aparelhos que não são luz (14/12/2026): ficam fora de "Luzes acesas" e do "Desligar todas"
+const CO_NAO_LUZ = /^(climate|cover|media_player|humidifier|scene|script)\./;
+
 class CoHouseCard extends HTMLElement {
   constructor() {
     super();
@@ -689,8 +692,13 @@ class CoHouseCard extends HTMLElement {
     return this._hass?.states?.[entityId]?.state ?? "unknown";
   }
 
+  // Ligado (14/12/2026, aparelhos além de luz): cortina/portão = aberta; TV/som = ligada (qualquer estado menos desligada);
+  // o resto, "on" (luz, interruptor, ventilador, umidificador, script rodando).
   _isOn(entityId) {
-    return this._state(entityId) === "on";
+    const st = this._state(entityId), dom = String(entityId || "").split(".")[0];
+    if (dom === "cover") return st === "open" || st === "opening";
+    if (dom === "media_player") return !!st && !["off", "standby", "unavailable", "unknown"].includes(st);
+    return st === "on";
   }
 
   _callService(domain, service, data) {
@@ -701,6 +709,7 @@ class CoHouseCard extends HTMLElement {
   _toggle(entityId) {
     if (!entityId) return;
     const domain = entityId.split(".")[0];
+    if (domain === "scene") { this._callService("scene", "turn_on", { entity_id: entityId }); return; } // cena: tocar executa
     this._callService(domain, "toggle", { entity_id: entityId });
   }
 
@@ -916,7 +925,7 @@ class CoHouseCard extends HTMLElement {
   _botaoAceso(item) {
     const powerOff = item.power ? !this._isOn(item.power) : false;
     const rgbView = item.kind === "rgb" && item.power ? this._rgbView(item) : undefined; // Led com relé: segue o relé na hora
-    return { powerOff, rgbView, on: rgbView !== undefined ? Boolean(rgbView) : (!powerOff && this._state(item.entity) === "on") };
+    return { powerOff, rgbView, on: rgbView !== undefined ? Boolean(rgbView) : (!powerOff && this._isOn(item.entity)) };
   }
   // Luzes acesas: UMA regra para o contador, a lista, o "Desligar todas" e o anel dos botões (visual aprovado).
   // Conta aparelhos (botões de luz da planta), não imagens: a mesma luz com várias imagens, relé ou tecla conta uma vez.
@@ -926,7 +935,7 @@ class CoHouseCard extends HTMLElement {
     const nome = (e) => coNome(this._hass?.states?.[e], e);
     for (const cfg of this._iconDefinitions()) {
       const item = this._resolveCfg(cfg);
-      if (!item?.entity || item.kind === "climate" || String(item.entity).startsWith("climate.")) continue;
+      if (!item?.entity || item.kind === "climate" || CO_NAO_LUZ.test(item.entity)) continue; // ar, cortina, TV…: não são luzes
       [item.entity, item.power, this._holdEntity(item)].filter(Boolean).forEach((e) => vistos.add(e));
       if (vistos.has("#" + item.entity) || !this._botaoAceso(item).on) continue;
       vistos.add("#" + item.entity);
@@ -935,7 +944,7 @@ class CoHouseCard extends HTMLElement {
     }
     for (const l of this._layerDefinitions()) {
       const e = l.power || l.controlEntity || l.entity;
-      if (!e || vistos.has(e) || vistos.has(l.entity) || !this._isOn(e)) continue;
+      if (!e || vistos.has(e) || vistos.has(l.entity) || CO_NAO_LUZ.test(l.entity || e) || !this._isOn(e)) continue;
       vistos.add(e);
       lista.push({ entity: e, nome: nome(l.entity || e), apagar: e });
     }
@@ -1619,7 +1628,7 @@ class CoHouseCard extends HTMLElement {
 
   // Entidades que acendem alguma camada (para contar e apagar quando não há sensor/entidade configurados).
   _layerEntities() {
-    return [...new Set(this._layerDefinitions().map((l) => l.power || l.controlEntity || l.entity).filter(Boolean))];
+    return [...new Set(this._layerDefinitions().filter((l) => !CO_NAO_LUZ.test(l.entity || "")).map((l) => l.power || l.controlEntity || l.entity).filter(Boolean))];
   }
 
   _renderLightChips() {

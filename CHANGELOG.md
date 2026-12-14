@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.3
+- Botão aceita aparelhos e atalhos, além de luz: ar-condicionado (toque abre o controle do ar), cortina/persiana/portão
+  (ligado = aberta), TV/som, umidificador, cena (toque executa) e script. Fechadura e alarme ficam de fora de propósito.
+  Ícone padrão por tipo; esses aparelhos não contam em "Luzes acesas" nem são desligados pelo "Desligar todas".
+  O campo "Liga e desliga" virou "Entidade" e o ícone dele segue a entidade escolhida.
+- Aba Planta: a rodinha do mouse em cima da planta dá zoom no ponto do mouse (Shift + rodinha rola para os lados);
+  com zoom, arrastar o fundo (ou o botão do meio) anda pela planta; Ctrl+C / Ctrl+V copia botões e indicadores.
+- Editor: a rolagem não volta para o topo ao escolher uma entidade; menu "Adicionar" legível no tema claro.
+
 ## 1.0.2
 - Botão que nasceu de uma imagem RGB agora aceita um interruptor (tecla) no "Liga e desliga": a tecla liga e desliga, e a
   imagem RGB vai sozinha para o Controle RGB do botão (abre ao segurar), onde se escolhe a lâmpada que dá a cor. A cor só

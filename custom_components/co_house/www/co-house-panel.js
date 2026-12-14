@@ -209,6 +209,10 @@ window.CoHouseSh3d = CoHouseSh3d;
 const VISTA_GERADA_NOME = "Render_Robo vista de cima.jpg";
 
 const CoHouseGerar = (() => {
+  // 14/12/2026: o botão também pode ser um aparelho (ar, cortina/portão, TV/som, umidificador) ou um atalho (cena,
+  // script). Fechadura e alarme ficam de fora de propósito: um toque sem querer na planta não pode destrancar nem desarmar.
+  const APARELHOS = ["climate", "cover", "media_player", "humidifier", "scene", "script"];
+  const ICONE_APARELHO = { climate: "mdi:air-conditioner", cover: "mdi:window-shutter", media_player: "mdi:television", humidifier: "mdi:air-humidifier", scene: "mdi:palette", script: "mdi:script-text-play" };
   const palavras = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const mesmoNome = (a, b) => palavras(a).join(" ") === palavras(b).join(" ");
 
@@ -345,11 +349,15 @@ const CoHouseGerar = (() => {
       const k = semLugar.indexOf(l), fx = semLugar.length < 2 ? 50 : 6 + (k * 88) / (semLugar.length - 1);
       const x = b.x ?? sug?.[0] ?? auto?.[0] ?? r2(fx), y = b.y ?? sug?.[1] ?? auto?.[1] ?? 50;
       const origem = b.x != null ? "posição escolhida" : sug ? "Sweet Home" : auto ? "parte que acende na imagem" : "fileira (arraste)";
-      const j = jeito(b, l.rgb ? { icon: "mdi:led-strip-variant" } : null);
+      const dom = String(l.entity || "").split(".")[0], ar = dom === "climate"; // ar: toque abre o controle do ar
+      const icAp = ICONE_APARELHO[dom]; // aparelho ou atalho: ícone padrão pelo tipo
+      const j = jeito(b, l.rgb ? { icon: "mdi:led-strip-variant" } : icAp ? { icon: icAp } : null);
       lista.push({ chave: l.chave, nome: l.nome, luz: l.nome, imagens: l.itens.length, extra: !!l.extra, semEntidade: !l.entity, x, y, oculto: !!b.oculto, origem, ...j });
       if (b.oculto || !l.entity) continue;
       let ic = { entity: l.entity, x, y, color: "white" };
       if (l.rgb) Object.assign(ic, { kind: "rgb", icon: "mdi:led-strip-variant" });
+      else if (ar) Object.assign(ic, { kind: "climate", icon: "mdi:air-conditioner" });
+      else if (icAp) ic.icon = j.icon || icAp;
       if (l.lig.opcoes?.energia && l.lig.power && (l.rgb || "desligar" in l.lig)) {
         ic.power = l.lig.power;
         if (l.lig.desligar === "lampada") ic.light_only = true;
@@ -361,9 +369,10 @@ const CoHouseGerar = (() => {
     return { image: cfg.imagens?.base ? url(cfg.imagens.base) : cfg.image, layers: layers.map((x) => x[1]), icons, lista };
   }
 
-  return { planta, luzes };
+  return { planta, luzes, APARELHOS, ICONE_APARELHO };
 })();
 window.CoHouseGerar = CoHouseGerar;
+const CO_APARELHOS = CoHouseGerar.APARELHOS, CO_ICONE_APARELHO = CoHouseGerar.ICONE_APARELHO;
 
 /* ---------- o item da barra lateral ---------- */
 
@@ -526,9 +535,58 @@ class CoHousePanel extends HTMLElement {
     }
     if (!(ev.ctrlKey || ev.metaKey)) return;
     const k = String(ev.key).toLowerCase();
+    if (this._passo === 3 && (k === "c" || k === "v") && !ev.shiftKey && !ev.altKey) { // copiar e colar botão ou indicador
+      if (k === "c" && String(globalThis.getSelection?.() || "").trim()) return; // texto selecionado: o copiar normal
+      if (k === "c" ? this._copiarItem() : this._colarItem()) ev.preventDefault();
+      return;
+    }
     if (k !== "z" && k !== "y") return;
     ev.preventDefault();
     this._voltar(k === "y" || ev.shiftKey ? 1 : -1);
+  }
+
+  // Ctrl+C / Ctrl+V na aba Planta (14/12/2026). Indicador: a cópia leva tudo (sensor, textos, aparência e tamanho).
+  // Botão: a cópia leva o jeito (formato, aparência, ícone, tamanho), mas não a entidade nem as imagens, porque uma
+  // entidade é um botão só e cada imagem acende num botão só; o botão colado pede a entidade.
+  _copiarItem() {
+    const s = String(this._sel || "");
+    if (s.startsWith("med:")) {
+      const m = this._meds.find((x) => `med:${x.id}` === s);
+      if (!m) return false;
+      this._copia = { tipo: "med", dados: JSON.parse(JSON.stringify(m)) };
+    } else {
+      const g = this._gerado?.lista.find((x) => x.chave === s);
+      if (!g || s === "robo" || s.startsWith("ex:")) return false;
+      const { x: _x, y: _y, oculto: _o, ...jeito } = this._botoes[s] || {};
+      this._copia = { tipo: "botao", dados: { ...jeito, forma: g.forma, aparencia: g.aparencia, w: g.w, h: g.h, ...(g.icon ? { icon: g.icon } : {}), x: g.x, y: g.y }, nome: g.nome };
+    }
+    this._avisar(this._copia.tipo === "med" ? "Indicador copiado. Ctrl+V cola um igual ao lado." : "Botão copiado. Ctrl+V cola um com o mesmo jeito, sem a entidade.");
+    return true;
+  }
+  _colarItem() {
+    const c = this._copia;
+    if (!c) return false;
+    const antes = this._estadoPlanta(), lado = (v) => Math.round(Math.min(97, Math.max(3, (v ?? 50) + 3)) * 100) / 100;
+    if (c.tipo === "med") {
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      const m = { ...JSON.parse(JSON.stringify(c.dados)), id, x: lado(c.dados.x), y: lado(c.dados.y) };
+      this._meds.push(m);
+      this._sel = `med:${id}`;
+      c.dados = { ...c.dados, x: m.x, y: m.y }; // colar de novo: mais um passo ao lado
+    } else {
+      let n = 1;
+      while (this._luzesDaPlanta().some((l) => l.nome === `Novo botão ${n}`) || this._lig.luzes[`Novo botão ${n}`]) n++;
+      const nome = `Novo botão ${n}`, d = c.dados;
+      this._lig.luzes[nome] = { extra: true };
+      this._botoes[`luz:${nome}`] = { ...d, x: lado(d.x), y: lado(d.y) };
+      this._sel = `luz:${nome}`;
+      c.dados = { ...d, x: lado(d.x), y: lado(d.y) };
+    }
+    this._marcarNovo(this._sel);
+    this._empilhar(antes);
+    this._render();
+    this._avisar(c.tipo === "med" ? "Indicador colado ao lado." : "Botão colado ao lado: escolha a entidade dele.");
+    return true;
   }
 
   // Estado editável do rascunho (o que Desfazer/Refazer troca e o que diz se há mudança). Ordem fixa: o rascunho guardado
@@ -805,6 +863,24 @@ class CoHousePanel extends HTMLElement {
     if (m) { m.hass = this._hass; m.narrow = this._narrow; }
   }
 
+  // 14/12/2026: o redesenho troca a tela inteira e a rolagem voltava ao começo (a planta com zoom e o painel lateral
+  // "subiam" a cada escolha). Guarda a posição de cada área que rola e devolve no mesmo lugar, se ainda for a mesma
+  // tela: mesma aba, mesmo zoom e, no painel, o mesmo item selecionado.
+  _guardarRolagem() {
+    const sr = this.shadowRoot;
+    if (!sr?.querySelector) return null;
+    const ctx = `${this._modo}|${this._passo}|${this._zoomP || 1}`, ctxSel = `${ctx}|${this._sel || ""}|${this._imgSel || ""}`;
+    return [[".palco-rol", ctx], [".tabw", ctx], [".corpo.imgs .trab", ctx], [".irol", ctxSel], [".gaveta", ctx]]
+      .map(([q, c]) => { const el = sr.querySelector(q); return el && (el.scrollTop || el.scrollLeft) ? { q, c, t: el.scrollTop, l: el.scrollLeft } : null; }).filter(Boolean);
+  }
+  _voltarRolagem(lista) {
+    if (!lista?.length) return;
+    const ctx = `${this._modo}|${this._passo}|${this._zoomP || 1}`, ctxSel = `${ctx}|${this._sel || ""}|${this._imgSel || ""}`;
+    const aplicar = () => lista.forEach((r) => { if (r.c !== (r.q === ".irol" ? ctxSel : ctx)) return; const el = this.shadowRoot.querySelector(r.q); if (el) { el.scrollTop = r.t; el.scrollLeft = r.l; } });
+    aplicar();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(aplicar); // a planta mede o tamanho depois de desenhar
+  }
+
   _render() {
     if (!this._hass) return;
     const nome = this._nome || "Casa";
@@ -820,6 +896,7 @@ class CoHousePanel extends HTMLElement {
         ${this._narrow ? `<button class="fb fb-ha" data-a="menu" aria-label="Abrir o menu do Home Assistant"><ha-icon icon="mdi:menu"></ha-icon></button>` : "<span></span>"}
         ${this._admin && this._cfg?.resumo === "livre" ? `<button class="fb" data-a="modo" aria-label="Configurar a planta" title="Configurar a planta"><ha-icon icon="mdi:cog"></ha-icon></button>` : ""}
       </div>`;
+    const rolou = this._guardarRolagem();
     const corpo = this._erroLer && !this._cfg ? this._telaErro() : this._cfg === null ? `<p class="vazio">Carregando…</p>` : editar ? this._editor() : this._ver();
     this.shadowRoot.innerHTML = `
       <style>${CoHousePanel.css}</style>
@@ -830,6 +907,7 @@ class CoHousePanel extends HTMLElement {
       ${editar && this._versoesAbertas ? this._gavetaVersoes() : ""}
       ${this._dialogo ? this._dialogoHtml() : ""}`;
     this._menu();
+    this._voltarRolagem(rolou);
     if (!editar && this._cfg?.image) this._montarCard();
     if (editar && this._passo === 1 && this._sh()) this._desenharPrevia();
     if (editar && this._passo > 3) this._passo = 3;
@@ -1589,7 +1667,7 @@ class CoHousePanel extends HTMLElement {
   _campoBusca(attrs, v, rotulo, dominios) {
     const st = v ? this._hass.states[v] : null;
     return `<label class="lig-c"><span>${rotulo}</span>
-      <div class="pick"><ha-icon class="pick-i" icon="mdi:${/data-c="color_entity"/.test(attrs) ? "palette-outline" : /data-c="power"/.test(attrs) ? "power-plug-outline" : /potencia/.test(dominios.join()) ? "flash" : dominios.includes("climate") ? "air-conditioner" : "toggle-switch-outline"}"></ha-icon><input ${attrs} data-pick="${dominios.join(",")}" value="${this._e(v)}"
+      <div class="pick"><ha-icon class="pick-i" icon="mdi:${/data-c="color_entity"/.test(attrs) ? "palette-outline" : /data-c="power"/.test(attrs) ? "power-plug-outline" : /potencia/.test(dominios.join()) ? "flash" : (CO_ICONE_APARELHO[String(v || "").split(".")[0]] || (dominios.length === 1 && CO_ICONE_APARELHO[dominios[0]]) || "mdi:toggle-switch-outline").slice(4)}"></ha-icon><input ${attrs} data-pick="${dominios.join(",")}" value="${this._e(v)}"
         placeholder="Procure pelo nome ou área" class="${v && !st ? "ruim" : ""}" spellcheck="false" autocomplete="off"><div class="pick-l" hidden></div></div>
       ${v && !st ? `<small class="erro">não existe no HA</small>` : st ? `<small>${this._e(st.attributes?.friendly_name || "")} · ${this._e(["unavailable", "unknown"].includes(st.state) ? this._estadoEnt(v) : st.state)}${st.attributes?.unit_of_measurement ? ` ${this._e(st.attributes.unit_of_measurement)}` : ""}</small>` : ""}</label>`;
   }
@@ -1883,7 +1961,7 @@ class CoHousePanel extends HTMLElement {
     return `<div class="corpo${this._inspFechado ? " fechado" : ""}" style="--insp:${this._ladoW}px">
       <div class="trab">
         <div class="palco-w">
-          <div class="palco-rol"><div class="palco${livre ? "" : " com-faixa"}" style="--r:${W / H};--z:${z}">${livre ? "" : this._faixaPrevia()}
+          <div class="palco-rol${z > 1 ? " com-zoom" : ""}"><div class="palco${livre ? "" : " com-faixa"}" style="--r:${W / H};--z:${z}">${livre ? "" : this._faixaPrevia()}
             ${robo ? this._rbCimaHtml() + `<div hidden>` : ""}<div class="p4${this._marcando != null ? " marcando" : ""}${this._sel === "robo" && this._rb && !this._rbVerTodos ? " so-robo" : ""}" style="aspect-ratio:${W} / ${H}">
               <img src="${this._e(base)}" alt="">${vis.map(marca).join("")}${livre ? extra("saudacao") + extra("luzes") : ""}${this._meds.filter((m) => livre || m.onde === "lugar").map(kw).join("")}${this._rbOculto() ? "" : this._rbHtml()}${this._rotulosHtml()}</div>${robo ? "</div>" : ""}
           </div></div>
@@ -2044,10 +2122,10 @@ class CoHousePanel extends HTMLElement {
     const ok = vis.filter((b) => !b.semEntidade && !sumiu(b));
     // grupo pela capacidade de verdade das entidades (não pelo nome): "Luzes com cor" = cor RGB ou seletor de cor fixa
     const capac = (b) => this._capacidadeLuz(b);
-    const tipo = (b) => String(b.chave).startsWith("climate.") ? "ar" : ["rgb", "seletor"].includes(capac(b).tipo) ? "cor" : "luz";
-    const linha = (b) => { const c = tipo(b) === "ar" ? null : capac(b); return it(b.chave, b.icon || (tipo(b) === "ar" ? "mdi:air-conditioner" : tipo(b) === "cor" ? "mdi:palette-outline" : b.forma === "ponto" ? "mdi:lightbulb" : "mdi:vector-square"), b.nome,
+    const tipo = (b) => { const d = String(b.chave).split(".")[0]; return d === "climate" ? "ar" : CO_APARELHOS.includes(d) ? "aparelho" : ["rgb", "seletor"].includes(capac(b).tipo) ? "cor" : "luz"; };
+    const linha = (b) => { const c = ["ar", "aparelho"].includes(tipo(b)) ? null : capac(b); return it(b.chave, b.icon || (tipo(b) === "ar" ? "mdi:air-conditioner" : tipo(b) === "aparelho" ? CO_ICONE_APARELHO[String(b.chave).split(".")[0]] : tipo(b) === "cor" ? "mdi:palette-outline" : b.forma === "ponto" ? "mdi:lightbulb" : "mdi:vector-square"), b.nome,
       [this._estadoEnt(b.chave) === "indisponível" ? "indisponível" : "", c?.rotulo, comodo(b)].filter(Boolean).join(" · "), this._estadoEnt(b.chave) === "indisponível", "",
-      { ar: "ar-condicionado clima", cor: "luz luzes com cor rgb led", luz: "luz luzes lampada" }[tipo(b)] + " " + (c?.rotulo || "")); };
+      { ar: "ar-condicionado clima", aparelho: "aparelho cortina portao tv som umidificador cena script", cor: "luz luzes com cor rgb led", luz: "luz luzes lampada" }[tipo(b)] + " " + (c?.rotulo || "")); };
     const ex = this._extras || {}, rs = ex.visual?.resumo || "cantos";
     const meds = this._meds.filter((m) => m.sensor && existe(m.sensor)).map((m) => it(`med:${m.id}`, m.icone || (m.tipo === "estado" ? "mdi:motion-sensor" : "mdi:flash"), m.nome || this._hass.states[m.sensor]?.attributes?.friendly_name || m.sensor, rs === "livre" || m.onde === "lugar" ? "na casa" : "no resumo", false, "", "indicador indicadores sensor"));
     const extras = [it("ex:visual", "mdi:view-dashboard-outline", "Visual do card", { livre: "posição livre", ilha: "ilha compacta" }[rs] || "faixa no topo"),
@@ -2065,6 +2143,7 @@ class CoHousePanel extends HTMLElement {
       ${grp("Luzes", ok.filter((b) => tipo(b) === "luz").sort(ord).map(linha))}
       ${grp("Luzes com cor", ok.filter((b) => tipo(b) === "cor").sort(ord).map(linha))}
       ${grp("Ar-condicionado", ok.filter((b) => tipo(b) === "ar").sort(ord).map(linha))}
+      ${grp("Aparelhos e atalhos", ok.filter((b) => tipo(b) === "aparelho").sort(ord).map(linha))}
       ${grp("Indicadores", meds)}
       ${grp("Na planta também", extras)}
       ${grp("Excluídos", exc, "grp-excl")}
@@ -2208,7 +2287,7 @@ class CoHousePanel extends HTMLElement {
   _ladoBotao(sel, borda) {
     const seg = (a, atual, ops) => `<div class="seg">${ops.map(([v, r]) => `<button data-a="${a}" data-v="${v}" class="${atual === v ? "on" : ""}">${r}</button>`).join("")}</div>`;
     const num = (k, r, v) => `<label><small>${r}</small><input type="number" step="0.1" data-a="bt-num" data-k="${k}" value="${v}"></label>`;
-    const LIGA = CO_LIGA;
+    const LIGA = [...CO_LIGA, ...CO_APARELHOS]; // o botão também pode ser um aparelho ou um atalho
     let luzHtml = "";
     if (sel.luz) {
       // Painel da luz (13/12/2026, revisto): escolha rápida por miniaturas, como antes. Tocar marca ou desmarca; duas
@@ -2275,7 +2354,7 @@ class CoHousePanel extends HTMLElement {
           <small class="sub-t">Abre os detalhes do Home Assistant da entidade escolhida.</small></div>` : "";
       const iguais = Object.entries(this._lig.luzes).filter(([n, x]) => n !== main && x.entity && x.entity === lig.entity && !grupo.includes(n)).map(([n]) => n);
       luzHtml = `
-        <div class="sec"><h4>Liga e desliga</h4>${this._campoEnt(main, "entity", "Entidade que liga e desliga", marcadas.some((im) => luzDe(im.arquivo) === main && this._esc[im.arquivo].tipo === "mapa") ? ["light"] : LIGA)}
+        <div class="sec"><h4>Entidade</h4>${this._campoEnt(main, "entity", "Entidade do botão: luz, interruptor, ar, cortina, TV, cena…", marcadas.some((im) => luzDe(im.arquivo) === main && this._esc[im.arquivo].tipo === "mapa") ? ["light"] : LIGA)}
           ${iguais.length ? `<small class="sub-t">Mesma entidade de: ${this._e(iguais.join(", "))}. As luzes acendem juntas, num botão só.</small>` : ""}
           <div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="cor" ${comSeletor ? "checked" : ""}>Muda de cor por um seletor (uma imagem por cor)</label>
             ${comSeletor ? `<div class="sub">${this._campoEnt(main, "color_entity", "Seletor de cor", ["input_select", "select"])}${opcoesSel.length ? `<div class="dica">Opções: ${this._e(opcoesSel.join(", "))}</div>` : ""}</div>` : ""}</div>
@@ -2888,6 +2967,60 @@ class CoHousePanel extends HTMLElement {
       this._empilhar(antes);
     });
     const lim = (v) => r2(Math.min(100, Math.max(0, v)));
+    // 14/12/2026: com zoom, segurar e arrastar o fundo da planta (ou o botão do meio do mouse em qualquer lugar) move a
+    // vista, como uma mão. Botões, indicadores e alças continuam com o arrastar deles; um toque sem arrastar segue igual.
+    const rol = this.shadowRoot.querySelector(".palco-rol");
+    if (rol) rol.addEventListener("pointerdown", (ev) => {
+      if (this._marcando != null || (ev.button !== 0 && ev.button !== 1) || ev.pointerType === "touch") return; // no toque, o próprio navegador já rola
+      if (rol.scrollWidth <= rol.clientWidth + 1 && rol.scrollHeight <= rol.clientHeight + 1) return;
+      if (ev.button === 0 && ev.target.closest?.(".mk, .ar, .kw, .mk-ex, .rb-mk, .rb-pin, .rb-cima-svg, [data-a], button, input, select, textarea, a, label")) return;
+      const x0 = ev.clientX, y0 = ev.clientY, l0 = rol.scrollLeft, t0 = rol.scrollTop;
+      let andou = false;
+      if (ev.button === 1) ev.preventDefault(); // sem o "autoscroll" do botão do meio
+      const mover = (e) => {
+        const dx = e.clientX - x0, dy = e.clientY - y0;
+        if (!andou && Math.hypot(dx, dy) < 4) return;
+        if (!andou) { andou = true; rol.classList.add("pan"); try { rol.setPointerCapture(ev.pointerId); } catch (er) { /* sem captura */ } }
+        rol.scrollLeft = l0 - dx; rol.scrollTop = t0 - dy;
+      };
+      const fim = () => {
+        rol.removeEventListener("pointermove", mover); rol.removeEventListener("pointerup", fim); rol.removeEventListener("pointercancel", fim);
+        rol.classList.remove("pan");
+        if (andou) rol.addEventListener("click", (c) => { c.stopPropagation(); c.preventDefault(); }, { capture: true, once: true }); // arrastou: não vale como toque
+      };
+      rol.addEventListener("pointermove", mover);
+      rol.addEventListener("pointerup", fim);
+      rol.addEventListener("pointercancel", fim);
+    });
+    // 14/12/2026: rodinha do mouse em cima da planta = zoom no ponto do mouse (Shift + rodinha rola para os lados, como
+    // sempre). Vários giros seguidos viram um redesenho só por quadro; o ponto embaixo do mouse fica no lugar.
+    if (rol) rol.addEventListener("wheel", (ev) => {
+      if (ev.shiftKey || this._marcando != null) return;
+      ev.preventDefault();
+      const palco = rol.querySelector(".palco");
+      if (!palco) return;
+      const z0 = this._zoomP || 1, dy = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaY;
+      const z1 = Math.round(Math.min(3, Math.max(1, (this._zoomRoda ?? z0) * Math.exp(-dy * 0.0015))) * 20) / 20;
+      this._zoomRoda = z1;
+      const r = palco.getBoundingClientRect();
+      this._zoomAncora = { cx: ev.clientX, cy: ev.clientY, fx: (ev.clientX - r.left) / r.width, fy: (ev.clientY - r.top) / r.height };
+      if (this._zoomRodaPend) return;
+      this._zoomRodaPend = true;
+      requestAnimationFrame(() => {
+        this._zoomRodaPend = false;
+        const z = this._zoomRoda; this._zoomRoda = undefined;
+        if (z === (this._zoomP || 1)) { this._zoomAncora = null; return; } // já no limite: nada muda
+        this._zoomP = z;
+        this._render();
+      });
+    }, { passive: false });
+    if (rol && this._zoomAncora) { // depois do zoom pela rodinha: devolve o ponto que estava embaixo do mouse
+      const a = this._zoomAncora; this._zoomAncora = null;
+      const ajustar = () => { const pa = rol.querySelector(".palco"); if (!pa) return; const r = pa.getBoundingClientRect();
+        rol.scrollLeft += r.left + a.fx * r.width - a.cx; rol.scrollTop += r.top + a.fy * r.height - a.cy; };
+      ajustar();
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(ajustar);
+    }
     // quadro do lado: a borda esquerda alarga / estreita (fica lembrado neste navegador)
     const borda = this.shadowRoot.querySelector(".lado-borda"), grade = this.shadowRoot.querySelector(".corpo");
     if (borda && grade) borda.addEventListener("pointerdown", (ev) => {
@@ -3470,7 +3603,7 @@ class CoHousePanel extends HTMLElement {
     if (a === "lig") {
       const l = el.dataset.l, c = el.dataset.c, v = el.value.trim();
       const rgbL = this._luzesDaPlanta().find((x) => x.nome === l)?.tipo === "rgb";
-      const erroL = c === "entity" && v ? this._entCompativel(v, rgbL ? ["light"] : CO_LIGA, rgbL) : "";
+      const erroL = c === "entity" && v ? this._entCompativel(v, rgbL ? ["light"] : [...CO_LIGA, ...CO_APARELHOS], rgbL) : "";
       // 14/12/2026: botão que nasceu de uma imagem RGB e recebe uma TECLA (entidade sem cor): a tecla liga e desliga, e
       // a imagem RGB vai para o Controle RGB do botão (o que abre ao segurar), como ao pôr uma imagem RGB num botão de tecla
       if (erroL && rgbL && !this._lig.luzes[l]?.botao && CO_LIGA.includes(v.split(".")[0]) && this._hass.states[v] && !this._capEnt(v).cor) {
@@ -3987,7 +4120,7 @@ CoHousePanel.css = `
   /* menu Adicionar, legenda e itens da planta */
   .menu-w { position: relative; }
   .menu { position: absolute; z-index: 35; top: calc(100% + 6px); left: 0; min-width: 280px; padding: 6px; border-radius: var(--co-r-bloco); display: grid; gap: 2px;
-          background: var(--card-background-color, #1c1c1c); border: 1px solid var(--divider-color); box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+          background: var(--card-background-color, #1c1c1c); color: var(--primary-text-color); border: 1px solid var(--divider-color); box-shadow: 0 10px 30px rgba(0,0,0,.4); } /* cor do tema: o menu abre sobre a barra escura da planta e herdava o texto claro dela (tema claro: título sumia) */
   .mi { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: var(--co-r-campo); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .mi:hover, .it:hover { background: rgba(127,127,127,.12); }
   .mi span, .it span { display: grid; gap: 2px; min-width: 0; } .mi small, .it small { color: var(--secondary-text-color); font-size: 12px; }
@@ -4057,6 +4190,7 @@ CoHousePanel.css = `
   .corpo.fechado { grid-template-columns: minmax(0, 1fr) 0; } .corpo.fechado .insp { display: none; }
   .trab { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; background: #0b0b0b; color: #e6e6e6; }
   .palco-w { position: relative; container-type: size; min-height: 0; min-width: 0; }
+  .palco-rol.com-zoom .p4 { cursor: grab; } .palco-rol.com-zoom.pan, .palco-rol.com-zoom.pan .p4 { cursor: grabbing; user-select: none; }
   .palco-rol { position: absolute; inset: 0; overflow: auto; display: flex; padding: 58px 20px 20px; box-sizing: border-box; scrollbar-width: thin; }
   .palco { margin: auto; flex: none; width: calc(min(100cqw - 40px, (100cqh - 78px) * var(--r, 2)) * var(--z, 1)); }
   .palco .p4 { margin: 0; width: 100%; border-radius: 6px; box-shadow: 0 0 0 1px rgba(255,255,255,.07); }
