@@ -4458,6 +4458,7 @@ CoHousePanel.css = `
 .insp .it.on { background: rgba(3,169,244,.14); box-shadow: inset 3px 0 0 var(--primary-color); }
 .insp .it ha-icon { color: var(--secondary-text-color); flex: none; } .insp .it span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; } /* nome longo quebra em mais linhas */
 .insp .it small { color: var(--secondary-text-color); font-size: 12px; flex: none; max-width: 45%; text-align: right; overflow-wrap: anywhere; }
+.insp .it .menu .mi small { max-width: none; text-align: left; overflow-wrap: normal; } /* menu dentro da linha: não herda o texto à direita da lista */
 .insp button.th { padding: 0; cursor: pointer; color: #fff; font: inherit; text-align: left; }
 .insp .th em { display: none; }
 .insp .th.rgb::before { content: "RGB"; position: absolute; top: 3px; left: 3px; padding: 0 5px; border-radius: 8px; background: var(--co-info, var(--primary-color)); color: #fff; font-size: 12px; font-weight: 500; line-height: 16px; }

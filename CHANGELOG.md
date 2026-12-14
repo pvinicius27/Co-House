@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5
+- Lista de Itens: no menu dos Excluídos, as explicações ("volta para a planta…", "tira da configuração…") ficam
+  alinhadas à esquerda e usam a largura toda (antes ficavam espremidas à direita, em várias linhas).
+
 ## 1.0.4
 - Aba Planta: escolher a entidade de um botão não fecha mais as Propriedades. Entidade que já é de outro botão junta os
   dois num só (como antes), agora com aviso e o botão escolhido (Ctrl+Z separa).
