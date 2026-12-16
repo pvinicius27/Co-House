@@ -626,7 +626,8 @@ class CoHouseCard extends HTMLElement {
     if (this._usadasDe === this._config) return this._usadas;
     const ids = new Set();
     const add = (v) => [].concat(v || []).forEach((e) => { if (typeof e === "string" && e.includes(".")) ids.add(e); });
-    for (const l of this._layerDefinitions()) add([l.entity, l.controlEntity, l.colorEntity, l.power, l.fallback, l.restore, l.saved]);
+    for (const l of this._layerDefinitions(true)) add([l.entity, l.controlEntity, l.colorEntity, l.power, l.fallback, l.restore, l.saved]);
+    add(this._config.imagens?.natal?.entidade); // Natal (1.0.6): a entidade que liga o pacote de Natal
     for (const i of this._iconDefinitions()) add([i.entity, i.power, i.hold, i.holdFallback, i.fallback, i.restore, i.saved]);
     add(this._config.lights_on_sensor);
     for (const m of this._medidores()) add([m.sensor, m.texto_entidade]);
@@ -1099,7 +1100,7 @@ class CoHouseCard extends HTMLElement {
       : `${E(this._roboSituacao())}${pct ? " · " + pct : ""}`;
     const cab = `<div class="alca"></div><div class="cab2"><span class="av2" style="--p:${bat ?? 100}"><span>${ic("robot-vacuum")}</span></span><div class="nm2"><b>${E(nome)}</b><small>${sit}</small></div>
       <button class="ib2" data-rb="menu" title="Mais ações" aria-expanded="${!!this._roboMenu}">${ic("dots-vertical")}</button><button class="ib2" data-rb="fechar" title="Fechar">${ic("close")}</button></div>
-      ${this._roboMenu ? `<div class="menu2"><button data-rb="localizar">${ic("map-marker-radius")}Localizar (apitar)</button></div>` : ""}
+      ${this._roboMenu ? `<div class="menu2"><button data-rb="localizar">${ic("map-marker-radius")}Localizar (apitar)</button><button data-rb="ajustes-robo">${ic("cog-outline")}Ajustes do robô</button></div>` : ""}
       ${this._roboMsg ? `<div class="msg" role="status"${this._roboMsg.erro ? ' style="background:rgba(239,83,80,.16);color:#ffcdd2"' : ""}>${E(this._roboMsg.texto)}</div>` : ""}`;
     if ((lim || st === "paused") && !this._roboExpandido) {
       const a = stE?.attributes || {}, area = Number(a.cleaned_area), tempo = Number(a.cleaning_time);
@@ -1121,12 +1122,14 @@ class CoHouseCard extends HTMLElement {
     const semConexao = !stE || st === "unavailable" || st === "unknown";
     const pri = semConexao ? ["", "lan-disconnect", "Sem conexão com o robô"] : lim ? ["pausar", "pause", "Pausar"] : st === "paused" ? ["iniciar", "play", "Continuar"] : aba === "casa" ? ["iniciar", "broom", "Limpar a casa toda"]
       : aba === "comodos" ? (selN.length ? ["com-enviar", "broom", `Limpar ${nomes}`] : ["", "broom", "Escolha os cômodos"]) : ["desenhar", "vector-square", "Desenhar uma área"];
+    // 1.0.6: na base, a rota da última limpeza (o Co-Vacuum guarda até a próxima começar): mostra na planta e de cima
+    const ultima = this._roboVivo?.caminho?.length ? `<div class="blo" style="padding-top:0"><div class="chs"><button class="ch${this._roboRota ? " on" : ""}" data-rb="rota" aria-pressed="${!!this._roboRota}">${ic("map-marker-path")}${this._roboRota ? "Esconder a última limpeza" : "Ver a última limpeza"}</button>${this._roboRota && this._p2d() ? `<button class="ch${this._roboVer2d ? " on" : ""}" data-rb="ver2d">${ic(this._roboVer2d ? "cube-outline" : "floor-plan")}${this._roboVer2d ? "Ver na planta" : "Ver de cima"}</button>` : ""}</div></div>` : "";
     const pe = `<div class="pe2"><button class="bp pri" ${pri[0] ? `data-rb="${pri[0]}"` : "disabled"}>${ic(pri[1])}${E(pri[2])}</button><button class="bp sec" data-rb="voltar" title="Voltar à base" ${st === "docked" || semConexao ? "disabled" : ""}>${ic("home-import-outline")}</button></div>`;
     if (coFolhaEmbaixo() && !this._roboAjustarAberto) {
       const resumoTxt = `${aba === "comodos" ? (selN.length ? nomes : "Nenhum cômodo escolhido") : aba === "casa" ? "A casa toda" : "Área"}${this._pvComoTxt ? " · " + this._pvComoTxt : ""}`;
-      return `<div class="pn lado vidro" role="dialog" aria-label="${E(nome)}">${cab}${abas}<div class="blo" style="padding-top:0;font-size:13px;color:var(--co-texto-2)">${E(resumoTxt)} <a style="color:var(--co-info);cursor:pointer" data-rb="ajustar">Ajustar</a></div>${aba !== "casa" ? oque : ""}${pe}</div>`;
+      return `<div class="pn lado vidro" role="dialog" aria-label="${E(nome)}">${cab}${abas}<div class="blo" style="padding-top:0;font-size:13px;color:var(--co-texto-2)">${E(resumoTxt)} <a style="color:var(--co-info);cursor:pointer" data-rb="ajustar">Ajustar</a></div>${aba !== "casa" ? oque : ""}${ultima}${pe}</div>`;
     }
-    return `<div class="pn lado vidro" role="dialog" aria-label="${E(nome)}">${cab}<div class="rol">${abas}${oque}${como}</div>${pe}</div>`;
+    return `<div class="pn lado vidro" role="dialog" aria-label="${E(nome)}">${cab}<div class="rol">${abas}${oque}${como}${ultima}</div>${pe}</div>`;
   }
 
   // Troca o conteúdo da tela mantendo o MESMO <ha-card> entre redesenhos. Motivo medido (optimize, 12/12): o card-mod
@@ -1165,6 +1168,14 @@ class CoHouseCard extends HTMLElement {
     for (const n of [...raiz.childNodes]) if (n !== velho) n.remove();
     velho.before(...antes);
     velho.after(...depois);
+  }
+
+  // "Ajustes do robô" (1.0.6): página do aparelho no HA (admin), com tudo do Co-Vacuum; senão, os detalhes do robô
+  _roboAjustesAbrir(eid) {
+    const dev = this._hass?.entities?.[eid]?.device_id;
+    if (!dev || !this._hass?.user?.is_admin) { this._moreInfo(eid); return; }
+    history.pushState(null, "", `/config/devices/device/${dev}`);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   }
 
   _moreInfo(entityId) {
@@ -1234,7 +1245,33 @@ class CoHouseCard extends HTMLElement {
   }
 
   _baseImage() {
-    return this._versioned(this._config.image || "");
+    return this._versioned(this._natalUrl(this._config.image || ""));
+  }
+
+  // ---------------------------------------------------------------- Natal (1.0.6)
+  // imagens.natal = { entidade, quando: "ligada" | "conectada", trocas: { imagem normal: imagem de Natal } }. Com o Natal
+  // ativo (a tomada da árvore ligada, ou só conectada), cada imagem que tem par de Natal é trocada por ele (planta escura,
+  // luzes perto da árvore, máscaras do piso) e as camadas marcadas "natal" (a árvore acesa) passam a valer.
+  _natalAtivo() {
+    const n = this._config.imagens?.natal;
+    if (typeof n?.ativo === "boolean") return n.ativo; // caixinha "Tem árvore de Natal" do editor (vale o ano todo até desmarcar)
+    if (!n?.entidade) return false;
+    const st = this._hass?.states?.[n.entidade]?.state;
+    return n.quando === "conectada" ? !!st && st !== "unavailable" && st !== "unknown" : st === "on";
+  }
+
+  _natalNome(nome) {
+    const t = this._config.imagens?.natal?.trocas;
+    return nome && t && t[nome] && this._natalAtivo() ? t[nome] : nome;
+  }
+
+  _natalUrl(u) {
+    const t = this._config.imagens?.natal?.trocas;
+    if (!u || !t || !this._natalAtivo()) return u;
+    return String(u).replace(/(\/imagens\/)([^/?#]+)/, (m, a, f) => {
+      let nome; try { nome = decodeURIComponent(f); } catch (e) { return m; }
+      return t[nome] ? a + (f.includes("%") ? encodeURIComponent(t[nome]) : t[nome]) : m;
+    });
   }
 
   _transparentImage() {
@@ -1256,13 +1293,19 @@ class CoHouseCard extends HTMLElement {
 
   // Camadas de luz. Tipo pelo que a camada tem: "images" = cor escolhida num seletor (color), "map" = Led RGB pintado
   // (rgb), "image"/"on" = acende com a entidade (switch).
-  _layerDefinitions() {
-    return this._camel(Array.isArray(this._config.layers) ? this._config.layers : []).map((l) => {
+  // todas = true: inclusive as do Natal fora de época (lista de entidades usadas)
+  _layerDefinitions(todas = false) {
+    const natal = this._natalAtivo(), N = (u) => this._natalUrl(u);
+    return this._camel(Array.isArray(this._config.layers) ? this._config.layers : []).filter((l) => todas || !l.natal || natal).map((l) => {
       const type = l.type || (l.images ? "color" : l.map ? "rgb" : "switch");
+      const images = l.images && natal ? Object.fromEntries(Object.entries(l.images).map(([k, v]) => [k, N(v)])) : l.images;
       return {
         ...l,
         type,
-        on: l.on || l.image,
+        on: N(l.on || l.image),
+        map: N(l.map),
+        mapBase: N(l.mapBase),
+        images,
         controlEntity: l.controlEntity || l.entity,
       };
     });
@@ -1270,7 +1313,8 @@ class CoHouseCard extends HTMLElement {
 
   // Ícones clicáveis (x, y em % da imagem).
   _iconDefinitions() {
-    return this._camel(Array.isArray(this._config.icons) ? this._config.icons : []).filter((c) => c && c.entity && !c.oculto);
+    const natal = this._natalAtivo(); // botão de luz da decoração de época: só com a decoração ligada
+    return this._camel(Array.isArray(this._config.icons) ? this._config.icons : []).filter((c) => c && c.entity && !c.oculto && (!c.natal || natal));
   }
 
   _rgbColor(entityId) { return `rgb(${coRgbDaLuz(this._hass?.states?.[entityId]?.attributes).join(",")})`; }
@@ -1352,6 +1396,24 @@ class CoHouseCard extends HTMLElement {
         <div class="rgb-dif"><img src="${this._escapeHtml(this._versioned(layer.mapBase))}" alt=""><img class="rgb-acesa" src="${src}" alt=""></div>`;
   }
 
+  // Pisca-pisca (1.0.6). layer.piscar = true ou { modo: colorido | suave | pisca, tempo (s), brilho (0,1–1) }.
+  // colorido: duas cópias (as cores do render e as mesmas giradas) acendendo uma de cada vez; suave: acende devagar até o
+  // máximo e apaga; pisca: liga e desliga seco. Imagem "a casa com a luz acesa" (imagens.natal.rgb[arquivo] = "foto"):
+  // o card tira a planta apagada e só o brilho pisca (senão a casa inteira mudava de cor).
+  _piscaHtml(layer, src) {
+    const pc = layer.piscar && typeof layer.piscar === "object" ? layer.piscar : {};
+    const modo = ["colorido", "suave", "pisca", "aleatorio"].includes(pc.modo) ? pc.modo : "colorido";
+    const lim = (v, a, b, d) => (Number.isFinite(+v) && +v > 0 ? Math.min(b, Math.max(a, +v)) : d);
+    const t = lim(pc.tempo, 0.5, 20, 3.6), br = lim(pc.brilho, 0.1, 1, 1);
+    const st = `style="--pt:${t}s;--pb:${br}"`, nome = decodeURIComponent((String(layer.on || "").match(/\/imagens\/([^/?#]+)/) || [])[1] || "");
+    const foto = this._config.imagens?.natal?.rgb?.[nome] === "foto";
+    const um = (extra) => foto
+      ? `<div class="light-dif pisca m-${modo}${extra}" ${st}><div class="rgb-dif"><img src="${this._escapeHtml(this._baseImage())}" alt=""><img class="rgb-acesa" src="${this._escapeHtml(src)}" alt=""></div></div>`
+      : `<img class="light-layer pisca m-${modo}${extra}" ${st} src="${this._escapeHtml(src)}" alt="">`;
+    const defs = foto ? `<svg class="rgb-defs" aria-hidden="true" focusable="false"><filter id="co-rgb-limpa" color-interpolation-filters="sRGB"><feComponentTransfer>${["R", "G", "B"].map((c) => `<feFunc${c} type="linear" slope="1.0417" intercept="-0.0417"/>`).join("")}</feComponentTransfer></filter></svg>` : "";
+    return defs + um("") + (modo === "colorido" || modo === "aleatorio" ? um(" pb") : "");
+  }
+
   _renderLayers() {
     return this._layerDefinitions().map((layer) => {
       if (layer.type === "rgb") return this._renderRgbLayer(this._resolveCfg(layer));
@@ -1360,6 +1422,8 @@ class CoHouseCard extends HTMLElement {
 
       if (layer.type === "switch") {
         src = this._isOn(layer.entity) ? this._versioned(layer.on) : this._transparentImage();
+        // pisca-pisca (1.0.6): a camada acende e apaga devagar enquanto a entidade está ligada
+        if (layer.piscar && this._isOn(layer.entity)) return this._piscaHtml(layer, src);
       }
 
       if (layer.type === "color") {
@@ -1535,7 +1599,8 @@ class CoHouseCard extends HTMLElement {
 
   // Medidores de consumo: ⚡ + potência, livres na planta (centro em %), só a partir do mínimo configurado
   _medidores() {
-    return (Array.isArray(this._config.medidores) ? this._config.medidores : []).filter((m) => m && typeof m.sensor === "string" && m.sensor.includes("."));
+    const natal = this._natalAtivo(); // indicador da decoração de época: só com ela ligada
+    return (Array.isArray(this._config.medidores) ? this._config.medidores : []).filter((m) => m && typeof m.sensor === "string" && m.sensor.includes(".") && (!m.natal || natal));
   }
 
   _textoPotencia(sensor) {
@@ -2452,15 +2517,44 @@ class CoHouseCard extends HTMLElement {
 
   _roboRota3dHtml() {
     if (!this._roboRota || !this._roboVivo?.caminho?.length) return "";
-    return `<svg class="comodos rota3d" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${this._roboRota3dPts()}"/></svg>`;
+    // limpando cômodos (1.0.6): a linha só no chão deles (atrás da parede, o chão que aparece é o do cômodo da frente)
+    const ativ = this._roboComodosAtivos?.nomes || [], mc = ativ.length ? this._mascaraDosComodos(ativ) : "";
+    return `<svg class="comodos rota3d" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"${mc ? ` style="-webkit-mask-image:url('${mc}');mask-image:url('${mc}')"` : ""}><polyline points="${this._roboRota3dPts()}"/></svg>`;
   }
 
   // Máscara do piso (0.13.0), gerada do .sh3d com a câmera do render: opaca onde o chão aparece
   _mascaraPisoUrl() {
-    const m = this._config.imagens?.mascara_piso, casa = this._cardConfig?.casa;
+    const m = this._natalNome(this._config.imagens?.mascara_piso), casa = this._cardConfig?.casa;
     // ?v= muda quando a máscara é gerada de novo (o nome do arquivo é sempre o mesmo e o navegador guardava a antiga)
     const v = this._config.imagens?.salvo_em || this._config.imagens?.mascara_versao || "";
     return m && casa ? `/co_house/arquivos/${encodeURIComponent(casa)}/imagens/${encodeURIComponent(m)}${v ? `?v=${encodeURIComponent(v)}` : ""}` : "";
+  }
+
+  // Máscara por cômodo (1.0.6): Mascara_Comodos.png tem o número de cada cômodo no vermelho (×10), pela câmera do render.
+  // Devolve a máscara só do chão visível dos cômodos pedidos (data: URL), ou "" enquanto carrega / se não houver.
+  _mascaraDosComodos(nomes) {
+    const im = this._config.imagens || {}, lista = im.mascara_comodos_nomes, casa = this._cardConfig?.casa;
+    if (!im.mascara_comodos || !Array.isArray(lista) || !casa || !nomes.length) return "";
+    const v = im.salvo_em || im.mascara_versao || "", url = `/co_house/arquivos/${encodeURIComponent(casa)}/imagens/${encodeURIComponent(this._natalNome(im.mascara_comodos))}${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+    if (this._mcUrl !== url) { // carrega uma vez (e de novo quando a máscara é gerada de novo)
+      this._mcUrl = url; this._mcDados = null; this._mcCache = {};
+      const img = new Image();
+      img.onload = () => { if (this._mcUrl !== url) return; const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+        const g = c.getContext("2d"); g.drawImage(img, 0, 0); this._mcDados = { w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data };
+        this._ultimaAssinatura = null; this._render(); };
+      img.src = url;
+    }
+    if (!this._mcDados) return "";
+    const chave = [...nomes].sort().join("|");
+    if (this._mcCache[chave] != null) return this._mcCache[chave];
+    const idx = new Set(nomes.map((n) => lista.indexOf(n) + 1).filter((n) => n > 0));
+    if (!idx.size) return (this._mcCache[chave] = "");
+    const { w, h, d } = this._mcDados, c = document.createElement("canvas"); c.width = w; c.height = h;
+    const g = c.getContext("2d"), out = g.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) if (d[4 * i + 3] && idx.has(Math.round(d[4 * i] / 10))) { out.data[4 * i] = out.data[4 * i + 1] = out.data[4 * i + 2] = 255; out.data[4 * i + 3] = 255; }
+    g.putImageData(out, 0, 0);
+    if (Object.keys(this._mcCache).length > 12) this._mcCache = {};
+    return (this._mcCache[chave] = c.toDataURL("image/png"));
   }
 
   // Base do robô no chão (cm): a que o robô manda no mapa (automática); sem mapa, a marcada no editor
@@ -2676,8 +2770,11 @@ class CoHouseCard extends HTMLElement {
     }).join("") : "";
     // a borda do cômodo escolhido/limpando fica por cima, SEM a máscara do piso: o brilho mostra só o chão livre
     // (a cama cobre quase todo o quarto), a borda mostra o cômodo inteiro
-    const borda = lista.filter((c) => sel.includes(c.nome) || ativ.includes(c.nome)).map((c) => `<polygon points="${c.pts.map((p) => `${Number(p[0]).toFixed(2)},${Number(p[1]).toFixed(2)}`).join(" ")}"/>`).join("");
-    return `<svg class="comodos${escolher3d ? " escolher" : ""}" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="${escolher3d ? "false" : "true"}">${pol}</svg>${borda ? `<svg class="com-borda" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${borda}</svg>` : ""}${rot}`;
+    // 1.0.6: limpando (sem escolher) com a máscara por cômodo = o verde só no chão daquele cômodo, sem a borda inteira
+    const mc = !escolher3d && ativ.length ? this._mascaraDosComodos(ativ) : "";
+    const estMc = mc ? ` style="-webkit-mask-image:url('${mc}');mask-image:url('${mc}')"` : "";
+    const borda = lista.filter((c) => sel.includes(c.nome) || (ativ.includes(c.nome) && !mc)).map((c) => `<polygon points="${c.pts.map((p) => `${Number(p[0]).toFixed(2)},${Number(p[1]).toFixed(2)}`).join(" ")}"/>`).join("");
+    return `<svg class="comodos${escolher3d ? " escolher" : ""}" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="${escolher3d ? "false" : "true"}"${estMc}>${pol}</svg>${borda ? `<svg class="com-borda" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${borda}</svg>` : ""}${rot}`;
   }
 
   _renderComodosBarra() {
@@ -2869,7 +2966,6 @@ class CoHouseCard extends HTMLElement {
     const resumo = [];
     const seg = (itens) => { const on = itens.find((x) => x[3]); if (on) resumo.push(on[2]); return `<div class="sg${itens.some((x) => String(x[2]).length > 11) ? " sg-longo" : ""}">${itens.map(([rb, attrs, txt, ligado]) => `<button data-rb="${rb}" ${attrs} class="${ligado ? "on" : ""}" aria-pressed="${!!ligado}">${this._escapeHtml(txt)}</button>`).join("")}</div>`; };
     const linha = (rot, conteudo) => `<div class="ln"><small>${this._escapeHtml(rot === "Água do pano" ? "Água" : rot)}</small>${conteudo}</div>`;
-    const chave = (rot, ent, on) => `<div class="sw-l"><span>${this._escapeHtml(rot)}</span><button class="sw az${on ? " on" : ""}" role="switch" aria-checked="${!!on}" data-rb="op-sw" data-ent="${this._escapeHtml(ent)}" aria-label="${this._escapeHtml(rot)}"></button></div>`;
     const ops = (this._roboInfo?.opcoes || []).filter((o) => this._hass.states[o.entidade] && this._hass.states[o.entidade].state !== "unavailable");
     const op = (cod) => ops.find((o) => o.codigo === cod);
     const est = (o) => o && this._hass.states[o.entidade];
@@ -2882,7 +2978,7 @@ class CoHouseCard extends HTMLElement {
     const ajs = sel.map((n) => this._roboAjustesDe(n)).filter(Boolean);
     const porComodo = ajs.length && ajs.length === sel.length;
     this._pvComoPorComodo = "";
-    const visiveis = [], mais = [];
+    const visiveis = [];
     if (smo) visiveis.push(linha("Modo", seg((smo.attributes.options || []).map((v) => ["op-sel", `data-ent="${this._escapeHtml(mo.entidade)}" data-v="${this._escapeHtml(v)}"`, v, v === smo.state]))));
     if (porComodo) {
       const igual = (k) => (ajs.every((a) => a[k] === ajs[0][k]) ? ajs[0][k] : null);
@@ -2911,21 +3007,13 @@ class CoHouseCard extends HTMLElement {
       const AGUA = { low: "Pouca", middle: "Média", medium: "Média", high: "Muita", off: "Sem água", closed: "Sem água" };
       if (sa?.attributes?.options?.length) visiveis.push(linha("Água do pano", seg(sa.attributes.options.map((v) => ["op-agua", `data-ent="${this._escapeHtml(aguaEnt.entity_id)}" data-v="${this._escapeHtml(v)}"`, AGUA[String(v).toLowerCase()] || v, v === sa.state]))));
     }
-    // mais ajustes (chaves e o que é só informação)
-    for (const [cod, rot] of [["y_mop", "Pano em Y"], ["auto_boost", "Mais força no tapete"], ["customize_mode_switch", "Usar o ajuste de cada cômodo"], ["break_clean", "Continuar depois de recarregar"]]) {
-      const o = op(cod), so = est(o);
-      if (!so || (cod === "y_mop" && !usaPano)) continue;
-      mais.push(chave(rot, o.entidade, so.state === "on"));
-    }
-    const pano = est(op("mop_state"));
-    if (pano) mais.push(`<div class="sw-l"><span>Pano</span><small style="color:#b0bec5">${this._escapeHtml(pano.state)}</small></div>`);
+    // 1.0.6 (D): no dia a dia só o essencial (modo, potência, água). O resto (pano em Y, tapete, recarga, cronograma,
+    // peças…) fica na página do robô no HA: "Ajustes do robô" abre lá, sem copiar nada (as entidades são do Co-Vacuum).
     this._pvComoTxt = resumo.slice(0, 2).join(" · ") + (resumo[2] ? ` · água: ${String(resumo[2]).toLowerCase()}` : "");
-    if (!visiveis.length && !mais.length) return "";
-    const CURTO = { "Pano em Y": "pano em Y", "Mais força no tapete": "tapete", "Continuar depois de recarregar": "recarga" }; // protótipo: "pano em Y, tapete, recarga"
-    const nomesMais = mais.map((m) => CURTO[(m.match(/<span>([^<]+)<\/span>/) || [])[1]]).filter(Boolean).join(", ");
+    const ajustes = `<button class="mais" data-rb="ajustes-robo" style="width:100%;font:inherit;color:inherit;background:none;border:0;border-top:1px solid rgba(255,255,255,.08);text-align:left"><span>Ajustes do robô <small style="color:var(--co-texto-3)">· cronograma, pano, peças</small></span>${this._pvIc("chevron-right")}</button>`;
+    if (!visiveis.length) return ajustes;
     return `<div class="blo" style="border-top:1px solid rgba(255,255,255,.08);padding-top:12px"><div class="tit">Como ${this._pvComoPorComodo ? `<a>Guardado para ${this._escapeHtml(this._pvComoPorComodo)}</a>` : ""}</div>${visiveis.join("")}</div>
-      ${mais.length ? `<div class="mais" data-rb="mais"><span>Mais ajustes ${nomesMais ? `<small style="color:#90a4ae">· ${this._escapeHtml(nomesMais)}</small>` : ""}</span>${this._pvIc(this._roboMais ? "chevron-up" : "chevron-down")}</div>
-      ${this._roboMais ? `<div class="mais-c">${mais.join("")}</div>` : ""}` : ""}`;
+      ${ajustes}`;
   }
 
   _cssRobo() {
@@ -3161,6 +3249,7 @@ class CoHouseCard extends HTMLElement {
       const a = el.dataset.rb, ent = { entity_id: r.entidade };
       if (a === "fechar") { this._roboAberto = false; this._roboMenu = false; this._modoCom = null; this._roboVer2d = false; this._roboExpandido = false; this._roboAjustarAberto = false; this._ultimaAssinatura = null; this._render(); }
       else if (a === "mais") { this._roboMais = !this._roboMais; this._render(); }
+      else if (a === "ajustes-robo") { this._roboMenu = false; this._roboAjustesAbrir(r.entidade); }
       else if (a === "expandir") { this._roboExpandido = true; this._ultimaAssinatura = null; this._render(); }
       else if (a === "ajustar") { this._roboAjustarAberto = true; this._render(); }
       else if (a === "aba") {
@@ -3321,7 +3410,7 @@ class CoHouseCard extends HTMLElement {
       return `<text class="p2d-rot${sel.includes(c.nome) ? " sel" : ""}" data-rot="${this._escapeHtml(c.nome)}" x="${u.toFixed(1)}" y="${v.toFixed(1)}" style="font-size:${fs.toFixed(1)}px">${this._escapeHtml(c.nome)}${n != null ? ` · ${n}` : ""}${aj ? `<tspan class="p2d-aj" x="${u.toFixed(1)}" dy="1.2em">${this._escapeHtml(aj)}</tspan>` : ""}</text>`;
     }).join("");
     const emoji = (n) => { const s = n.toLowerCase(); return /cama/.test(s) ? "🛏️" : /sofa|sofá/.test(s) ? "🛋️" : /vaso sanit/.test(s) ? "🚽" : /refriger|geladeira/.test(s) ? "🧊" : /poltrona/.test(s) ? "💺" : /lava lg|maquina de lava|máquina de lava/.test(s) ? "🧺" : ""; };
-    const moveis = (sh.moveis || []).map((m) => {
+    const moveis = (sh.moveis || []).filter((m) => !m.natal || this._natalAtivo()).map((m) => {
       const [u, v] = T(m.x, m.y), e = emoji(m.nome), ang = (m.ang * 180) / Math.PI + giro;
       const susp = m.elev >= 5;
       return `<g class="p2d-movel${susp ? " susp" : ""}" transform="translate(${u.toFixed(1)} ${v.toFixed(1)}) rotate(${ang.toFixed(1)})"><title>${this._escapeHtml(m.nome)}${susp ? ` (a ${Math.round(m.elev)} cm do chão${m.elev >= 10 ? ": o robô passa por baixo" : ""})` : ""}</title>
@@ -3339,7 +3428,10 @@ class CoHouseCard extends HTMLElement {
     const base = this._roboBaseChao();
     const podeMover = false; // a base se ajusta no editor (Configurar › Robô › Ajustar a base na vista de cima)
     const [bu, bv] = base ? T(base[0], base[1]) : [null, null];
-    const noChao = (sh.moveis || []).filter((m) => m.elev < 10 && m.w > 0 && m.d > 0).map((m) => {
+    // GEO-001 (15/12/2026): verde só onde o chão aparece. De cima, todo móvel cobre o chão embaixo dele (suspenso também:
+    // rack, bancada); tapete (menos de 8 cm) não
+    const natal = this._natalAtivo(); // a árvore de Natal (móvel marcado natal) só recorta no Natal
+    const noChao = (sh.moveis || []).filter((m) => m.w > 0 && m.d > 0 && !(+m.h > 0 && +m.elev + +m.h < 8) && (!m.natal || natal)).map((m) => {
       const [u, v] = T(m.x, m.y), ang = (m.ang * 180) / Math.PI + giro;
       return `<rect x="${(-m.w / 2).toFixed(1)}" y="${(-m.d / 2).toFixed(1)}" width="${m.w.toFixed(1)}" height="${m.d.toFixed(1)}" transform="translate(${u.toFixed(1)} ${v.toFixed(1)}) rotate(${ang.toFixed(1)})" fill="#000"/>`;
     }).join("");
@@ -3720,7 +3812,7 @@ class CoHouseCard extends HTMLElement {
     const dentro = ([x, y], pol) => { let a = false; for (let i = 0, j = pol.length - 1; i < pol.length; j = i++) { const [xi, yi] = pol[i], [xj, yj] = pol[j]; if ((yi > y) !== (yj > y) && x < xi + ((y - yi) * (xj - xi)) / (yj - yi)) a = !a; } return a; };
     const caixa = (m) => { const c = Math.cos(m.ang || 0), s2 = Math.sin(m.ang || 0); return [[-m.w / 2, -m.d / 2], [m.w / 2, -m.d / 2], [m.w / 2, m.d / 2], [-m.w / 2, m.d / 2]].map(([u, v]) => [m.x + u * c - v * s2, m.y + u * s2 + v * c]); };
     const alt = Number.isFinite(+r.altura_cm) && +r.altura_cm > 0 ? +r.altura_cm : 10, mar = Number.isFinite(+r.margem_cm) && +r.margem_cm >= 0 ? +r.margem_cm : 0;
-    const moveis = (sh.moveis || []).filter((m) => m && +m.w > 0 && +m.d > 0).map((m) => ({ ...m, el: +m.elev || 0, h: +m.h || 0, pts: caixa(m) }));
+    const moveis = (sh.moveis || []).filter((m) => m && +m.w > 0 && +m.d > 0 && (!m.natal || this._natalAtivo())).map((m) => ({ ...m, el: +m.elev || 0, h: +m.h || 0, pts: caixa(m) }));
     const noChao = moveis.filter((m) => m.el < alt + mar && m.h >= 8);
     const comodos = (sh.comodos || []).filter((c) => Array.isArray(c.pontos) && c.pontos.length >= 3);
     const paredes = (sh.paredes || []).filter((w) => Array.isArray(w) && w.length >= 4);
@@ -3947,7 +4039,29 @@ class CoHouseCard extends HTMLElement {
         }
         ` : ""}
 
-        .light-layer {
+${this._layerDefinitions(true).some((l) => l.piscar) ? `        .light-dif { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; }
+        .light-dif img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+        .rgb-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+        .light-dif .rgb-dif { position: absolute; inset: 0; isolation: isolate; filter: url(#co-rgb-limpa); }
+        .light-dif .rgb-dif .rgb-acesa { mix-blend-mode: difference; }
+        .pisca { animation: co-pisca-a var(--pt, 3.6s) linear infinite; }
+        .pisca.pb { animation-name: co-pisca-b; }
+        .pisca.m-suave { animation: co-pisca-suave var(--pt, 3.6s) ease-in infinite; }
+        .pisca.m-pisca { animation: co-pisca-seco var(--pt, 3.6s) steps(1, end) infinite; }
+        .pisca.m-aleatorio { animation: co-pisca-mix-a calc(var(--pt, 3.6s) * 4) linear infinite; }
+        .pisca.m-aleatorio.pb { animation-name: co-pisca-mix-b; }
+        /* colorido: as cores do render e as mesmas giradas (azul, amarelo, roxo), acendendo e apagando em vez;
+           suave: acende devagar até o máximo e apaga; pisca: liga e desliga seco. --pb = brilho máximo (dimmer) */
+        @keyframes co-pisca-a { 0%, 22% { opacity: var(--pb, 1); filter: none; } 25%, 47% { opacity: calc(var(--pb, 1) * .08); } 50%, 72% { opacity: var(--pb, 1); filter: hue-rotate(90deg) saturate(1.4); } 75%, 100% { opacity: calc(var(--pb, 1) * .08); } }
+        @keyframes co-pisca-b { 0%, 22% { opacity: 0; } 25%, 47% { opacity: var(--pb, 1); filter: hue-rotate(200deg) saturate(1.6); } 50%, 72% { opacity: 0; } 75%, 97% { opacity: var(--pb, 1); filter: hue-rotate(290deg) saturate(1.5); } 100% { opacity: 0; } }
+        @keyframes co-pisca-suave { 0% { opacity: calc(var(--pb, 1) * .05); } 85% { opacity: var(--pb, 1); } 100% { opacity: calc(var(--pb, 1) * .05); } }
+        @keyframes co-pisca-seco { 0% { opacity: var(--pb, 1); } 50% { opacity: 0; } }
+        /* aleatório: um ciclo longo e irregular que mistura piscadas secas, subida lenta e troca de cores (as duas cópias
+           fora de compasso), como um pisca-pisca de verdade */
+        @keyframes co-pisca-mix-a { 0% { opacity: var(--pb, 1); filter: none; } 4% { opacity: 0; } 7% { opacity: var(--pb, 1); } 10% { opacity: 0; } 13%, 24% { opacity: var(--pb, 1); filter: none; } 27% { opacity: calc(var(--pb, 1) * .05); } 45% { opacity: var(--pb, 1); filter: hue-rotate(90deg) saturate(1.4); } 52% { opacity: calc(var(--pb, 1) * .1); } 60% { opacity: var(--pb, 1); filter: none; } 62% { opacity: 0; } 64% { opacity: var(--pb, 1); } 66% { opacity: 0; } 68%, 80% { opacity: var(--pb, 1); filter: hue-rotate(40deg) saturate(1.3); } 92% { opacity: calc(var(--pb, 1) * .2); } 100% { opacity: var(--pb, 1); filter: none; } }
+        @keyframes co-pisca-mix-b { 0%, 13% { opacity: 0; } 18%, 26% { opacity: var(--pb, 1); filter: hue-rotate(200deg) saturate(1.6); } 30%, 46% { opacity: 0; } 50% { opacity: var(--pb, 1); filter: hue-rotate(290deg) saturate(1.5); } 54% { opacity: 0; } 57% { opacity: var(--pb, 1); filter: hue-rotate(290deg) saturate(1.5); } 59%, 81% { opacity: 0; } 86% { opacity: var(--pb, 1); filter: hue-rotate(160deg) saturate(1.5); } 96%, 100% { opacity: 0; } }
+        @media (prefers-reduced-motion: reduce) { .pisca { animation: none; opacity: var(--pb, 1); } .pisca.pb { display: none; } }
+` : ""}        .light-layer {
           position: absolute;
           inset: 0;
           width: 100%;

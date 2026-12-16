@@ -121,7 +121,11 @@ export async function gerarVistaCima(arquivos, op = {}) {
     return obj ? obj.clone(true) : null;
   };
 
-  const pecas = [...doc.querySelectorAll("pieceOfFurniture, doorOrWindow, light")].filter((p) => p.getAttribute("visible") !== "false");
+  // Natal (1.0.6): op.semNatal = sem as peças com "natal" no nome (a peça ou o grupo): a vista de fora de época
+  // op.decoracao = ids das peças/grupos escolhidos no editor; sem a lista, vale "natal" no nome (projetos antigos)
+  const decIds = Array.isArray(op.decoracao) ? new Set(op.decoracao) : null;
+  const natalEm = (el) => { for (let e = el; e && e.getAttribute; e = e.parentNode) if (decIds ? decIds.has(e.getAttribute("id")) : /natal/i.test(e.getAttribute("name") || "")) return true; return false; };
+  const pecas = [...doc.querySelectorAll("pieceOfFurniture, doorOrWindow, light")].filter((p) => p.getAttribute("visible") !== "false" && !(op.semNatal && natalEm(p)));
   let feitos = 0, folga = performance.now();
   for (const p of pecas) {
     // devolve a vez à tela a cada ~40 ms (0.17): ler os modelos grandes (DAE de 10–20 MB) travava o editor por segundos
@@ -240,6 +244,7 @@ export async function gerarMascaraPiso(arquivos, op = {}) {
   const doAndar = (el) => !nivel || (nivelDe(el) || nivel.id) === nivel.id;
   const zChao = nivel ? nivel.z : 0; // altura do chão do andar
 
+  const salas = []; // 1.0.6: cada piso com o nome do cômodo (máscara por cômodo)
   for (const r of doc.getElementsByTagName("room")) {
     if (r.getAttribute("floorVisible") === "false" || !doAndar(r)) continue;
     const pts = [...r.getElementsByTagName("point")].map((p) => new THREE.Vector2(num(p, "x"), num(p, "y")));
@@ -248,6 +253,7 @@ export async function gerarMascaraPiso(arquivos, op = {}) {
     geo.rotateX(Math.PI / 2); geo.translate(0, zChao, 0);
     const m = new THREE.Mesh(geo, piso); m.renderOrder = 1;
     cena.add(m);
+    salas.push({ m, nome: r.getAttribute("name") || "" });
   }
   const altPadrao = num(doc.documentElement, "wallHeight", 250);
   // portas e janelas recortam a parede, como no Sweet Home: pelo vão da porta dá para ver o chão do outro lado
@@ -299,26 +305,32 @@ export async function gerarMascaraPiso(arquivos, op = {}) {
   }
   // móveis: um bloco sólido do tamanho de cada um (largura × profundidade × altura, na posição e no giro do projeto).
   // Não usa o modelo 3D: modelos baixados da internet têm buracos e partes soltas (porta da geladeira, tampo oco, pés),
-  // e por eles o chão "vazaria". GEO-001: só esconde o piso o móvel apoiado no chão, isto é, com a base abaixo da altura
-  // do robô (op.folga, 10 cm por padrão). Suspenso acima disso (rack, bancada, armário, TV, ar): o robô passa embaixo,
-  // o piso conta como livre e o móvel não entra na máscara.
+  // e por eles o chão "vazaria". GEO-001 (15/12/2026: verde só onde o chão aparece na imagem): TODO móvel esconde o
+  // chão que ele cobre na imagem. Apoiado no chão (base abaixo da altura do robô, op.folga): bloco do chão até o topo
+  // (o robô não entra embaixo). Suspenso (rack, bancada, painel, armário): bloco na altura real dele; o chão que se vê
+  // pela fresta embaixo continua verde, o que fica atrás ou embaixo dele na imagem, não.
   let feitos = 0;
   // portas (até o chão) não entram: o vão já foi recortado na parede e dá para ver por ele, como na foto;
   // janelas (acima do chão) continuam escondendo (vidro e caixilho)
   // escondido = a peça ou um grupo em volta dela (o Sweet Home pode esconder só o grupo)
   const escondido = (el) => { for (let e = el; e && e.getAttribute; e = e.parentNode) if (e.getAttribute("visible") === "false") return true; return false; };
+  // Natal (1.0.6): op.semNatal = sem os móveis com "natal" no nome (a peça ou o grupo dela): a máscara de fora de época
+  const decIds = Array.isArray(op.decoracao) ? new Set(op.decoracao) : null; // ids escolhidos no editor; sem a lista, o nome
+  const ehNatal = (el) => { for (let e = el; e && e.getAttribute; e = e.parentNode) if (decIds ? decIds.has(e.getAttribute("id")) : /natal/i.test(e.getAttribute("name") || "")) return true; return false; };
+  let natais = 0;
   for (const p of doc.querySelectorAll("pieceOfFurniture, doorOrWindow")) {
     if (escondido(p)) continue;
+    if (ehNatal(p)) { natais++; if (op.semNatal) continue; }
     if (p.tagName === "doorOrWindow" && num(p, "elevation") < 5) continue;
     if (!doAndar(p)) continue;
     const elev = num(p, "elevation"), w = num(p, "width"), d = num(p, "depth"), h = num(p, "height");
     if (h <= 0 || w <= 0 || d <= 0) continue;
-    if (p.tagName === "pieceOfFurniture" && elev >= folga) continue; // suspenso: o robô passa embaixo
     if (elev >= 200) continue; // janela alta, no teto
     if (elev + h < 8) continue; // tapete e afins: o robô passa por cima, não esconde o chão
-    const geo = new THREE.BoxGeometry(w, h, d);
+    const base = p.tagName === "pieceOfFurniture" && elev < folga ? 0 : elev, alt = elev + h - base; // apoiado: desde o chão
+    const geo = new THREE.BoxGeometry(w, alt, d);
     const m = new THREE.Mesh(geo, oculta);
-    m.position.set(num(p, "x"), zChao + elev + h / 2, num(p, "y"));
+    m.position.set(num(p, "x"), zChao + base + alt / 2, num(p, "y"));
     m.rotation.y = -num(p, "angle");
     cena.add(comOcultador(m));
     feitos++;
@@ -354,5 +366,28 @@ export async function gerarMascaraPiso(arquivos, op = {}) {
   g2.putImageData(img, 0, 0);
   const blob = await new Promise((r) => c2.toBlob(r, "image/png"));
   ren.dispose();
-  return { blob, largura: W, altura: H, pecas: feitos, nivel: nivel?.nome || null };
+  // 1.0.6: máscara POR CÔMODO, pela mesma câmera e os mesmos ocultadores. Cada piso pinta o número dele (1, 2, 3…) no
+  // vermelho, ×10 (Mascara_Comodos.png; nomes na ordem em comodosNomes). Na perspectiva, o chão de um cômodo atrás de
+  // uma parede some e aparece o do cômodo da frente: com o número, o verde da limpeza acende só o chão DAQUELE cômodo.
+  let comodosBlob = null;
+  const comNome = salas.filter((s) => s.nome);
+  if (comNome.length && comNome.length <= 25) {
+    const cv = document.createElement("canvas");
+    const r2 = new THREE.WebGLRenderer({ canvas: cv, antialias: false, alpha: true, preserveDrawingBuffer: true });
+    r2.setPixelRatio(1); r2.setSize(W, H, false); r2.setClearColor(0x000000, 0); r2.outputColorSpace = THREE.LinearSRGBColorSpace;
+    r2.sortObjects = true;
+    salas.forEach((s) => { const i = comNome.indexOf(s); s.m.material = i < 0 ? oculta : new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, color: new THREE.Color().setRGB(((i + 1) * 10) / 255, 0, 0, THREE.LinearSRGBColorSpace) }); });
+    r2.render(cena, cameraDoRender(cam, Wi, Hi));
+    const c3 = document.createElement("canvas"); c3.width = W; c3.height = H;
+    const g3 = c3.getContext("2d"); g3.drawImage(cv, 0, 0);
+    const im3 = g3.getImageData(0, 0, W, H);
+    for (let i = 0; i < W * H; i++) { // só onde a máscara limpa tem chão (as mesmas frestas fechadas)
+      const n = a0[i] > 0 && im3.data[4 * i + 3] > 0 ? Math.round(im3.data[4 * i] / 10) : 0;
+      im3.data[4 * i] = n * 10; im3.data[4 * i + 1] = im3.data[4 * i + 2] = 0; im3.data[4 * i + 3] = n ? 255 : 0;
+    }
+    g3.putImageData(im3, 0, 0);
+    comodosBlob = await new Promise((r) => c3.toBlob(r, "image/png"));
+    r2.dispose();
+  }
+  return { blob, largura: W, altura: H, pecas: feitos, nivel: nivel?.nome || null, comodosBlob, comodosNomes: comNome.map((s) => s.nome), natais };
 }

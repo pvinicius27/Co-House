@@ -31,12 +31,13 @@ function coFmtMB(bytes) {
   if (n < 1e5) return `${Math.max(1, Math.round(n / 1e3)).toLocaleString("pt-BR")} KB`;
   return `${(n / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
 }
-const MASCARA_VERSAO = 3; // 3 = móvel suspenso acima da altura do robô não esconde o piso (GEO-001, 12/12/2026); 2 = blocos sólidos
+const MASCARA_VERSAO = 5; // 5 = todo móvel esconde o chão que cobre na imagem (suspenso na altura real), 15/12/2026; 4 = junto, a máscara por cômodo (Mascara_Comodos.png: o verde da limpeza só no chão do cômodo, 1.0.6)
+// 3 = móvel suspenso acima da altura do robô não esconde o piso (GEO-001, 12/12/2026); 2 = blocos sólidos
 // altura do robô e margem de segurança (cm), para a máscara do piso (GEO-001): móvel com a base acima de altura + margem
 // não esconde o piso (o robô passa embaixo). Padrão igual ao FOLGA_ROBO do co-house-cima.js; cada casa ajusta no robô.
 const ROBO_ALTURA_PADRAO = 10, ROBO_MARGEM_PADRAO = 0;
 // ações que acontecem dentro de um menu flutuante, ou que o abrem: não fecham os menus
-const CO_MENU_ACOES = new Set(["exc-menu", "menu-olho", "menu-leg", "menu-add", "item-menu", "olho-ex", "olho-robo", "olho-rot", "legenda"]);
+const CO_MENU_ACOES = new Set(["exc-menu", "menu-olho", "menu-leg", "menu-add", "item-menu", "olho-ex", "olho-robo", "olho-rot", "legenda", "natal-ativo"]);
 const CO_LIGA = ["switch", "light", "input_boolean", "fan", "group"]; // o que liga e desliga uma luz
 // Marca do arquivo do editor (13/12/2026): o publicador troca "fonte" pela marca do arquivo publicado e grava a mesma em
 // co-house-build.json. Página guardada no navegador com outra marca = editor de antes da última publicação: não salva.
@@ -153,10 +154,24 @@ const CoHouseSh3d = (() => {
 
     // Móveis (planta 2D do robô): o que está no chão ou suspenso baixo; o que fica alto na parede (TV, ar, aéreo) e o que é
     // fino demais (espelho, ripado) fica de fora. Posição = centro (cm), w × d = tamanho, ang = giro, elev = altura do chão.
+    // Decoração de época (1.0.6): cada móvel guarda a sua "unidade" (o grupo de fora, ou a própria peça solta), que é o
+    // que a pessoa escolhe no editor; pecas = a lista das unidades (móveis e grupos; lâmpadas soltas e portas não)
+    const unidade = (el) => { let g = el; for (let e = el.parentNode; e && e.getAttribute; e = e.parentNode) if (e.tagName === "furnitureGroup") g = e; return g; };
+    const pecas = [], vistas = new Set();
+    for (const el of doc.querySelectorAll("pieceOfFurniture, furnitureGroup")) {
+      if (el.getAttribute("visible") === "false") continue;
+      const u = unidade(el), id = u.getAttribute("id");
+      if (!id || vistas.has(id)) continue;
+      vistas.add(id);
+      pecas.push({ id, nome: (u.getAttribute("name") || "").replace(/\+/g, " ").trim() || "(sem nome)", ...(u.tagName === "furnitureGroup" ? { grupo: true } : {}) });
+    }
     const moveis = [...doc.getElementsByTagName("pieceOfFurniture")].filter((m) => m.getAttribute("visible") !== "false").map((m) => ({
       nome: (m.getAttribute("name") || "").replace(/\+/g, " ").trim(), x: +num(m, "x").toFixed(1), y: +num(m, "y").toFixed(1),
       w: +num(m, "width").toFixed(1), d: +num(m, "depth").toFixed(1), h: +num(m, "height").toFixed(1),
       elev: +num(m, "elevation").toFixed(1), ang: +num(m, "angle").toFixed(4), cat: String(m.getAttribute("catalogId") || "").split("#").pop().slice(0, 40),
+      // Natal (1.0.6): "natal" no nome da peça ou do grupo dela = só aparece com o Natal ativo
+      ...((() => { for (let e = m; e && e.getAttribute; e = e.parentNode) if (/natal/i.test(e.getAttribute("name") || "")) return true; return false; })() ? { natal: true } : {}),
+      ...(unidade(m).getAttribute("id") ? { un: unidade(m).getAttribute("id") } : {}),
     })).filter((m) => m.elev < 120 && Math.min(m.w, m.d) >= 5 && (m.elev < 5 || m.w * m.d >= 900)); // pequeno e em cima de outro móvel: fora
 
     const cameras = [];
@@ -166,7 +181,7 @@ const CoHouseSh3d = (() => {
       cameras.push({ nome, tipo, x: num(c, "x"), y: num(c, "y"), z: num(c, "z"), yaw: num(c, "yaw"), pitch: num(c, "pitch"), fov: num(c, "fieldOfView", 1.1) });
     }
     if (!luzes.length && !comodos.length && !paredes.length) throw new Error("Não achei paredes, cômodos nem luzes no projeto.");
-    return { luzes, comodos, paredes, portas, moveis, cameras, alturaParede, semNome };
+    return { luzes, comodos, paredes, portas, moveis, pecas, cameras, alturaParede, semNome };
   }
 
   async function ler(buf) {
@@ -258,11 +273,17 @@ const CoHouseGerar = (() => {
     const antigas = cfg.layers || [];
     const ordem = (e) => { const k = antigas.findIndex((l) => (l.entity || l.control_entity) === e); return k < 0 ? 999 : k; };
 
+    // luz da decoração de época (1.0.6): marcada na luz; sem a marca, "natal" no nome
+    const decL = (l) => (l.lig?.opcoes?.decoracao ?? (/natal/i.test(l.nome || "") || (l.itens || []).some((i) => /\(natal\)\.[a-z0-9]+$/i.test(i.arquivo)))) === true;
     // camadas
     const layers = [];
     for (const l of ls) {
       if (!l.entity) continue;
       const g = l.lig, op = g.opcoes || {};
+      // pisca-pisca (1.0.6): jeito, tempo (s) e brilho (%) escolhidos na luz
+      const pisca0 = (c) => (op.piscar ? { ...c, piscar: { modo: op.piscar_modo || "colorido", tempo: +op.piscar_tempo || 3.6, brilho: Math.round(+op.piscar_brilho || 100) / 100 } } : c);
+      // luz da decoração de época: só aparece com a decoração ligada (o card esconde a camada e o botão)
+      const pisca = (c) => (decL(l) ? { ...pisca0(c), natal: true } : pisca0(c));
       for (const i of l.itens.filter((x) => x.tipo === "mapa")) {
         const c = { entity: l.entity };
         if (g.fallback) c.fallback = g.fallback;
@@ -271,7 +292,7 @@ const CoHouseGerar = (() => {
         if (g.saved) c.saved = g.saved;
         c.map = url(i.arquivo);
         if (i.rgb_foto && cfg.imagens?.base) c.map_base = url(cfg.imagens.base); // foto da casa acesa: o card tira a planta apagada
-        layers.push([ordem(l.entity), c]);
+        layers.push([ordem(l.entity), pisca(c)]);
       }
       const cores = l.itens.filter((x) => x.tipo === "cor");
       if (cores.length && op.cor && g.color_entity) {
@@ -279,7 +300,7 @@ const CoHouseGerar = (() => {
       } else if (cores.length) {
         layers.push([ordem(l.entity), { entity: l.entity, image: url(cores[0].arquivo) }]); // sem seletor: a primeira cor
       }
-      for (const i of l.itens.filter((x) => x.tipo === "acesa")) layers.push([ordem(l.entity), { entity: l.entity, image: url(i.arquivo) }]);
+      for (const i of l.itens.filter((x) => x.tipo === "acesa")) layers.push([ordem(l.entity), pisca({ entity: l.entity, image: url(i.arquivo) })]);
     }
     layers.sort((a, b) => a[0] - b[0]);
 
@@ -329,9 +350,10 @@ const CoHouseGerar = (() => {
       const chave = ic.entity;
       const b = botoes[chave] || {};
       const j = jeito(b, ic);
-      lista.push({ chave, nome: luz?.nome || ic.entity, luz: luz?.nome, imagens: luz?.itens.length || 0, x: b.x ?? ic.x, y: b.y ?? ic.y, oculto: !!b.oculto, origem: "planta atual", ...j });
+      lista.push({ chave, nome: luz?.nome || ic.entity, luz: luz?.nome, imagens: luz?.itens.length || 0, x: b.x ?? ic.x, y: b.y ?? ic.y, oculto: !!b.oculto, origem: "planta atual", ...j, ...(luz && decL(luz) ? { dec: true } : {}) });
       const pronto = segurar(aplicarJeito(energia({ ...ic, x: b.x ?? ic.x, y: b.y ?? ic.y }, luz && luz.entity === ic.entity ? luz.lig : null), j), luz && luz.entity === ic.entity ? luz : null, botoes[chave]);
-      icons.push(b.oculto ? { ...pronto, oculto: true } : pronto); // excluído fica guardado (o card não mostra) para poder voltar
+      const pr2 = luz && decL(luz) ? { ...pronto, natal: true } : (({ natal: _n, ...r }) => r)(pronto); // botão da decoração de época
+      icons.push(b.oculto ? { ...pr2, oculto: true } : pr2); // excluído fica guardado (o card não mostra) para poder voltar
     }
     const feitos = new Set(), novas = [];
     for (const l of ls) {
@@ -352,7 +374,7 @@ const CoHouseGerar = (() => {
       const dom = String(l.entity || "").split(".")[0], ar = dom === "climate"; // ar: toque abre o controle do ar
       const icAp = ICONE_APARELHO[dom]; // aparelho ou atalho: ícone padrão pelo tipo
       const j = jeito(b, l.rgb ? { icon: "mdi:led-strip-variant" } : icAp ? { icon: icAp } : null);
-      lista.push({ chave: l.chave, nome: l.nome, luz: l.nome, imagens: l.itens.length, extra: !!l.extra, semEntidade: !l.entity, x, y, oculto: !!b.oculto, origem, ...j });
+      lista.push({ chave: l.chave, nome: l.nome, luz: l.nome, imagens: l.itens.length, extra: !!l.extra, semEntidade: !l.entity, x, y, oculto: !!b.oculto, origem, ...j, ...(decL(l) ? { dec: true } : {}) });
       if (b.oculto || !l.entity) continue;
       let ic = { entity: l.entity, x, y, color: "white" };
       if (l.rgb) Object.assign(ic, { kind: "rgb", icon: "mdi:led-strip-variant" });
@@ -364,6 +386,7 @@ const CoHouseGerar = (() => {
       }
       if (l.lig.restore) ic.restore = l.lig.restore;
       if (l.lig.saved) ic.saved = l.lig.saved;
+      if (decL(l)) ic.natal = true;
       icons.push(segurar(aplicarJeito(ic, j), l, b));
     }
     return { image: cfg.imagens?.base ? url(cfg.imagens.base) : cfg.image, layers: layers.map((x) => x[1]), icons, lista };
@@ -591,12 +614,119 @@ class CoHousePanel extends HTMLElement {
 
   // Estado editável do rascunho (o que Desfazer/Refazer troca e o que diz se há mudança). Ordem fixa: o rascunho guardado
   // no navegador usa a mesma lista.
-  _estadoPlanta() { return JSON.stringify([this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras, this._rb ?? null, this._apagar || []]); }
+  _estadoPlanta() { return JSON.stringify([this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras, this._rb ?? null, this._apagar || [], this._natalEd()]); }
 
   _porEstado(texto) {
     const e = JSON.parse(texto);
     [this._esc, this._lig, this._botoes, this._icons, this._meds, this._extras, this._rb] = e;
     this._apagar = e[7] || [];
+    this._natalE = e[8] || undefined;
+  }
+
+  // ---------------------------------------------------------------- Natal (1.0.6)
+  // Imagens "X (Natal).png" (enviadas pelo botão de Natal) trocam a imagem normal com o mesmo nome (ou a mais parecida)
+  // enquanto a entidade escolhida está ligada (ou só conectada). Fica em imagens.natal { entidade, quando, trocas, pares }.
+  _natalEd() {
+    if (this._natalE === undefined) {
+      if (!this._cfg) return { entidade: "", quando: "ligada", pares: {} };
+      const n = this._cfg.imagens?.natal || {};
+      this._natalE = { entidade: n.entidade || "", quando: n.quando === "conectada" ? "conectada" : "ligada", pares: { ...(n.pares || {}) }, rgb: { ...(n.rgb || {}) }, nome: n.nome || "", ...(Array.isArray(n.pecas) ? { pecas: [...n.pecas] } : {}), ...(typeof n.ativo === "boolean" ? { ativo: n.ativo } : {}) };
+    }
+    return this._natalE;
+  }
+
+  // decoração desligada: as luzes dela somem da aba Planta (botão, lista e propriedades)
+  _decEsconde(b) { return !!b?.dec && this._natalEd().ativo !== true; }
+  // indicador da decoração (o consumo da tomada da árvore): marcado nele; sem a marca, "natal" no nome ou na entidade
+  _decMed(m) { return (m?.decoracao ?? /natal/i.test([m?.nome, m?.sensor, this._hass?.states?.[m?.sensor]?.attributes?.friendly_name].filter(Boolean).join(" "))) === true; }
+  _decMedEsconde(m) { return this._decMed(m) && this._natalEd().ativo !== true; }
+
+  // imagens da faixa sem par = luzes só da decoração (entram nas luzes da aba Planta, não nas imagens normais)
+  _imgsLuzDec() { return (this._imgsNatal || []).filter((i) => !(this._apagar || []).includes(i.arquivo) && !this._natalPar(i.arquivo)); }
+  _vivasLuz() { return new Set([...this._imgsVivas(), ...this._imgsLuzDec()].map((i) => i.arquivo)); }
+  _sincDecLuz() {
+    if (!this._esc || !this._imgsNatal) return;
+    const salvo = Object.fromEntries((this._cfg?.imagens?.itens || []).filter((i) => i?.arquivo).map((i) => [i.arquivo, i]));
+    const luzDec = new Set(this._imgsLuzDec().map((i) => i.arquivo));
+    for (const im of this._imgsNatal) {
+      const k = im.arquivo;
+      if (luzDec.has(k) && !this._esc[k]) {
+        if (salvo[k]) { this._esc[k] = { ...salvo[k] }; continue; }
+        // luz que já existe com o mesmo nome (sem "natal", "de", "render"): a imagem entra nela e herda a entidade e o pisca
+        const nome = this._nomeDoArquivo(k.replace(/\s*\(natal\)(\.[a-z0-9]+)$/i, "$1"), true);
+        const w = (t) => this._palavras(t).filter((x) => !["natal", "de", "da", "do", "render"].includes(x)).join(" ");
+        const ja = Object.keys(this._lig?.luzes || {}).find((n) => w(n) && w(n) === w(nome));
+        this._esc[k] = { tipo: "acesa", luz: ja || nome };
+      }
+      else if (!luzDec.has(k)) delete this._esc[k]; // com par: troca a normal, não é luz
+    }
+  }
+
+  _decNome() { return String(this._natalEd().nome || "").trim() || "Natal"; }
+
+  // peças da decoração (ids das unidades do .sh3d): as escolhidas; sem escolha, as com "natal" no nome
+  _decPecas() {
+    const e = this._natalEd(), us = this._sh()?.pecas || [];
+    if (Array.isArray(e.pecas)) return e.pecas.filter((id) => !us.length || us.some((u) => u.id === id));
+    return us.filter((u) => /natal/i.test(u.nome)).map((u) => u.id);
+  }
+
+  _natalNomeArq(n) { return String(n).replace(/(\.[a-z0-9]+)$/i, " (Natal)$1"); }
+
+  // a imagem normal que esta de Natal troca: o mesmo nome; senão a de nome mais parecido (sem "Luz", "da", "Mapa")
+  _natalSugestao(arqN) {
+    const alvo = String(arqN).replace(/\s*\(natal\)(\.[a-z0-9]+)$/i, "$1"), vivas = this._imgsVivas();
+    if (vivas.some((i) => i.arquivo === alvo)) return alvo;
+    const fora = ["da", "de", "do", "das", "dos", "luz", "mapa", "render"];
+    const w = (s) => this._palavras(this._nomeDoArquivo(s)).filter((x) => !fora.includes(x));
+    const a = w(alvo);
+    let melhor = "", nota = 0;
+    for (const im of vivas) { const b = w(im.arquivo), c = a.filter((x) => b.includes(x)).length, n = c / Math.max(a.length, b.length, 1); if (n > nota) { nota = n; melhor = im.arquivo; } }
+    return nota >= 0.6 ? melhor : "";
+  }
+
+  _natalPar(arqN) { const p = this._natalEd().pares; return Object.prototype.hasOwnProperty.call(p, arqN) ? p[arqN] : this._natalSugestao(arqN); }
+
+  _natalGerados() {
+    return this._gerados && "natal_gerados" in this._gerados ? (this._gerados.natal_gerados || {}) : (this._cfg?.imagens?.natal?.gerados || {});
+  }
+
+  _natalSalvar() {
+    const e = this._natalEd(), ger = this._natalGerados();
+    if (!this._imgsNatal) return this._cfg?.imagens?.natal; // lista ainda não carregou: fica a salva
+    const trocas = {}, pares = {};
+    for (const im of this._imgsNatal.filter((i) => !(this._apagar || []).includes(i.arquivo))) {
+      const p = this._natalPar(im.arquivo);
+      if (p) trocas[p] = im.arquivo;
+      if (Object.prototype.hasOwnProperty.call(e.pares, im.arquivo)) pares[im.arquivo] = e.pares[im.arquivo];
+    }
+    Object.assign(trocas, ger);
+    if (!e.entidade && typeof e.ativo !== "boolean" && !Object.keys(trocas).length) return undefined;
+    const rgb = Object.fromEntries(Object.entries(e.rgb || {}).filter(([k, v]) => v && this._imgsNatal.some((i) => i.arquivo === k)));
+    const nome = String(e.nome || "").trim();
+    return { ...(e.entidade ? { entidade: e.entidade, quando: e.quando } : {}), ...(typeof e.ativo === "boolean" ? { ativo: e.ativo } : {}), trocas, pares, gerados: ger, ...(Object.keys(rgb).length ? { rgb } : {}),
+      ...(nome && nome !== "Natal" ? { nome } : {}), ...(Array.isArray(e.pecas) ? { pecas: e.pecas } : {}), ...(this._gerados?.natal_pecas ? { pecas_mascara: this._gerados.natal_pecas } : this._cfg?.imagens?.natal?.pecas_mascara ? { pecas_mascara: this._cfg.imagens.natal.pecas_mascara } : {}) };
+  }
+
+  async _enviarNatal(arquivos) {
+    const lista = [...arquivos].filter((f) => /\.(png|jpe?g|webp)$/i.test(f.name));
+    if (!lista.length) { this._msg = { erro: true, texto: "Escolha imagens PNG, JPG ou WEBP." }; this._render(); return; }
+    const falhas = [], comuns = [];
+    for (let i = 0; i < lista.length; i++) {
+      this._msg = { texto: `Enviando ${i + 1} de ${lista.length}: ${lista[i].name}…` };
+      this._render();
+      const nome = lista[i].name.replace(/\s*\(natal\)(\.[a-z0-9]+)$/i, "$1");
+      // sem imagem normal parecida (a árvore acesa): fica na faixa como luz só da decoração (não vai para as normais)
+      if (!this._natalSugestao(this._natalNomeArq(nome))) comuns.push(this._nomeDoArquivo(nome, true));
+      try {
+        const n = await this._enviarArquivo(this._natalNomeArq(nome), lista[i]);
+        this._apagar = (this._apagar || []).filter((x) => x !== n);
+      } catch (e) { falhas.push(`${lista[i].name}: ${this._erroTexto(e, "não foi enviada")}`); }
+    }
+    const ok = lista.length - falhas.length;
+    this._msg = falhas.length ? { erro: true, texto: `Não foram: ${falhas.join(" · ")}` }
+      : { texto: `${ok} ${ok === 1 ? `imagem de ${this._e(this._decNome())} enviada` : `imagens de ${this._e(this._decNome())} enviadas`}.${comuns.length ? ` Sem par, viraram luz só da decoração: ${comuns.join(", ")} (na aba Planta, escolha a entidade e o pisca).` : ""} Tudo vale ao salvar.` };
+    await this._carregarImagens();
   }
 
   _empilhar(antes) {
@@ -686,7 +816,7 @@ class CoHousePanel extends HTMLElement {
   // Volta o editor para o que está publicado (sem mexer na integração)
   _limparRascunho() {
     this._esc = this._lig = this._imgs = this._icons = this._botoes = this._meds = this._extras = this._versoes = this._gerado = null;
-    this._rb = undefined; this._sh3d = undefined; this._shBuf = null; this._gerados = null; this._apagar = [];
+    this._rb = undefined; this._sh3d = undefined; this._shBuf = null; this._gerados = null; this._apagar = []; this._natalE = undefined;
     this._desf = []; this._ref = []; this._sel = null; this._marcando = null; this._rbTeste = null;
     this._autoPos = {}; this._autoTentou = null; this._autoRodando = false; this._outraTela = false; this._recuperavel = null;
     this._pronto = false; this._msg = null; this._apagando = null; this._menuAdd = false;
@@ -922,6 +1052,7 @@ class CoHousePanel extends HTMLElement {
     if (editar && this._passo === 1 && this._sh()) this._desenharPrevia();
     if (editar && this._passo > 3) this._passo = 3;
     if (editar && this._pronto && this._passo === 3 && this._gerado) { this._ligarBuscas(); this._ligarArrastar(); }
+    if (this._pronto && this._passo === 2) this._ligarBuscas(); // Natal: a entidade da árvore
     if (editar && this._pronto) this._agendarRascunhoLocal();
     if (this._dialogo) setTimeout(() => this.shadowRoot.querySelector(".dlg [data-a=dlg]")?.focus(), 0);
     else if (this._zoom && editar) setTimeout(() => this.shadowRoot.querySelector(".zoom")?.focus(), 0);
@@ -1149,7 +1280,7 @@ class CoHousePanel extends HTMLElement {
           <span class="leg"><span style="--c:rgb(255,70,70)">topo das paredes</span><span style="--c:rgb(0,220,255)">chão dos cômodos</span><span style="--c:rgb(255,210,80)">luzes</span></span></div>
       </div>
       <div class="insp"><div class="itabs"><span class="itab on">Projeto</span></div><div class="irol">
-        ${mascaraVelha ? `<div class="sec"><p class="erro" style="margin:0">${(imgs.mascara_versao || 1) < MASCARA_VERSAO ? "A máscara do piso foi gerada por uma versão antiga. Gere de novo para o verde incluir o chão embaixo dos móveis suspensos (rack, bancadas)." : `A máscara do piso foi feita para um robô de ${this._e(String(imgs.mascara_folga ?? ROBO_ALTURA_PADRAO))} cm e o robô agora está com ${this._folgaRobo()} cm (altura + margem). Gere de novo.`}</p><div class="bts1">${gerar("Gerar de novo")}</div><small class="sub-t">Pede o arquivo .sh3d do projeto.</small></div>` : ""}
+        ${mascaraVelha ? `<div class="sec"><p class="erro" style="margin:0">${(imgs.mascara_versao || 1) < MASCARA_VERSAO ? "A máscara do piso foi gerada por uma versão antiga. Gere de novo para o verde ficar só no chão que aparece: sem pintar móveis (rack, bancada, painel) nem vazar para o cômodo da frente." : `A máscara do piso foi feita para um robô de ${this._e(String(imgs.mascara_folga ?? ROBO_ALTURA_PADRAO))} cm e o robô agora está com ${this._folgaRobo()} cm (altura + margem). Gere de novo.`}</p><div class="bts1">${gerar("Gerar de novo")}</div><small class="sub-t">Pede o arquivo .sh3d do projeto.</small></div>` : ""}
         ${sec("Arquivo", `<dl class="kv">${kv("Nome", this._e(sh.arquivo || "—"))}${sh.tamanho ? kv("Tamanho", coFmtMB(sh.tamanho)) : ""}${kv("Cômodos", comodos.length)}${kv("Luzes", luzes.length)}${Array.isArray(sh.moveis) ? kv("Móveis", sh.moveis.length) : ""}</dl>`)}
         ${sec("Câmera dos renders", `<select class="larga" data-a="camera" aria-label="Câmera dos renders">${[["Pontos de vista salvos no projeto", cams.filter((c) => c.tipo === "storedCamera")],
           ["Posição atual da câmera (não salva)", cams.filter((c) => c.tipo !== "storedCamera")]].filter(([, l]) => l.length).map(([g, l]) =>
@@ -1200,7 +1331,7 @@ class CoHousePanel extends HTMLElement {
   }
 
   async _desfazerImportacao() {
-    const gerados = [this._gerados?.mascara_piso, this._gerados?.vista_gerada, ...Object.entries(this._esc || {}).filter(([, e]) => e.tipo === "cima").map(([k]) => k)]
+    const gerados = [this._gerados?.mascara_piso, this._gerados?.mascara_comodos, this._gerados?.vista_gerada, ...Object.entries(this._esc || {}).filter(([, e]) => e.tipo === "cima").map(([k]) => k)]
       .filter((n, i, l) => n && l.indexOf(n) === i);
     const rasc = (await this._hass.connection.sendMessagePromise({ type: "co_house/imagens", casa: this._casa, sessao: this._sessao }).catch(() => ({})))?.imagens || this._imgs || [];
     for (const n of gerados.filter((x) => rasc.some((i) => i.arquivo === x && i.origem === "rascunho"))) await this._hass.connection.sendMessagePromise({ type: "co_house/imagem_apagar", casa: this._casa, sessao: this._sessao, arquivo: n }).catch(() => {});
@@ -1251,18 +1382,29 @@ class CoHousePanel extends HTMLElement {
       const itens = CoHouseSh3d.zip(buf), arquivos = {};
       for (const [n, ler] of Object.entries(itens)) if (!n.endsWith("/")) arquivos[n] = await ler();
       const { gerarVistaCima, gerarMascaraPiso } = await import(`/co_house/static/co-house-cima.js?v=${this._versao || ""}`);
-      const r = await gerarVistaCima(arquivos, { k, pxcm: 2 });
+      // Natal (1.0.6): projeto com móveis "Natal" (a árvore) gera duas de cada: a normal sem eles e a " (Natal)" com eles
+      const decIds = (this._sh()?.pecas || []).length ? this._decPecas() : null; // sem a lista (projeto antigo): pelo nome
+      const temNatal = decIds ? decIds.length > 0 : (this._sh()?.moveis || []).some((x) => x.natal), trocasNatal = {};
+      const nomeNatal = (n) => n.replace(/(\.[a-z0-9]+)$/i, " (Natal)$1");
+      const r = await gerarVistaCima(arquivos, { k, pxcm: 2, semNatal: temNatal, ...(decIds ? { decoracao: decIds } : {}) });
       const nome = await this._enviarArquivo(NOME, r.blob);
+      if (temNatal) { const rn = await gerarVistaCima(arquivos, { k, pxcm: 2, ...(decIds ? { decoracao: decIds } : {}) }); trocasNatal[nome] = await this._enviarArquivo(nomeNatal(NOME), rn.blob); }
       const usar = mostrar || this._vistaMostrada() || (this._esc && this._esc[nome]?.tipo === "cima");
       // máscara do piso (0.13.0): vista pela câmera do render; o card não desenha nada por cima das paredes
       let avisoMascara = "";
       try {
         const wh = (await this._medirBase()) || [2560, 1280];
         const folga = this._folgaRobo();
-        const m = await gerarMascaraPiso(arquivos, { cam, W: wh[0], H: wh[1], escala: 0.5, folga });
+        const m = await gerarMascaraPiso(arquivos, { cam, W: wh[0], H: wh[1], escala: 0.5, folga, semNatal: temNatal, ...(decIds ? { decoracao: decIds } : {}) });
         this._gerados = { ...(this._gerados || {}), mascara_piso: await this._enviarArquivo(NOME_M, m.blob), mascara_versao: MASCARA_VERSAO, mascara_folga: folga };
+        if (m.comodosBlob) this._gerados = { ...this._gerados, mascara_comodos: await this._enviarArquivo("Mascara_Comodos.png", m.comodosBlob), mascara_comodos_nomes: m.comodosNomes };
+        if (temNatal) {
+          const mn = await gerarMascaraPiso(arquivos, { cam, W: wh[0], H: wh[1], escala: 0.5, folga, ...(decIds ? { decoracao: decIds } : {}) });
+          trocasNatal[NOME_M] = await this._enviarArquivo(nomeNatal(NOME_M), mn.blob);
+          if (mn.comodosBlob) trocasNatal["Mascara_Comodos.png"] = await this._enviarArquivo(nomeNatal("Mascara_Comodos.png"), mn.comodosBlob);
+        }
       } catch (e) { avisoMascara = ` A máscara do piso não saiu: ${this._erroTexto(e, "tente \"Gerar de novo\".")}`; }
-      this._gerados = { ...(this._gerados || {}), vista_gerada: nome };
+      this._gerados = { ...(this._gerados || {}), vista_gerada: nome, natal_gerados: temNatal ? trocasNatal : null, natal_pecas: decIds ? [...decIds].sort() : null };
       if (this._esc && usar) { // a foto nova é a planta do robô (só uma)
         Object.values(this._esc).forEach((x) => { if (x.tipo === "cima") x.tipo = "nao"; });
         this._esc[nome] = { tipo: "cima" };
@@ -1280,7 +1422,7 @@ class CoHousePanel extends HTMLElement {
 
   // Imagem: endereço da do rascunho (se houver) ou da publicada
   _urlImg(nome) {
-    const im = (this._imgs || []).find((i) => i.arquivo === nome);
+    const im = (this._imgs || []).find((i) => i.arquivo === nome) || (this._imgsNatal || []).find((i) => i.arquivo === nome);
     return im?.url || this._pastaImagens() + encodeURIComponent(nome);
   }
 
@@ -1372,7 +1514,7 @@ class CoHousePanel extends HTMLElement {
 
   // "Render_Led Painel - Mapa.png" → "Led Painel" (sem cor/mapa quando semCor)
   _nomeDoArquivo(arquivo, semCor) {
-    let n = String(arquivo).replace(/\.(png|jpe?g|webp)$/i, "").replace(/^render[_\s-]*/i, "");
+    let n = String(arquivo).replace(/\.(png|jpe?g|webp)$/i, "").replace(/\s*\(natal\)$/i, "").replace(/^render[_\s-]*/i, "");
     if (semCor) n = n.replace(/\s*-\s*(mapa|amarela|neutra|branca|quente|fria)$/i, "");
     return n.trim();
   }
@@ -1382,8 +1524,13 @@ class CoHousePanel extends HTMLElement {
     try {
       const r = await this._hass.connection.sendMessagePromise({ type: "co_house/imagens", casa: this._casa, sessao: this._sessao });
       // imagens que o editor gera para o 3D (máscara do piso) não aparecem nas listas
-      const tecnicas = new Set([this._cfg?.imagens?.mascara_piso, this._gerados?.mascara_piso, "Mascara_Piso.png"].filter(Boolean));
+      const tecnicas = new Set([this._cfg?.imagens?.mascara_piso, this._gerados?.mascara_piso, "Mascara_Piso.png", this._cfg?.imagens?.mascara_comodos, this._gerados?.mascara_comodos, "Mascara_Comodos.png"].filter(Boolean));
       this._imgs = (r.imagens || []).filter((im) => !tecnicas.has(im.arquivo));
+      // Natal (1.0.6): "X (Natal).png" ficam na faixa de Natal (as geradas pelo projeto, máscaras e vista, nem aparecem)
+      const ehNatal = (n) => /\(natal\)\.[a-z0-9]+$/i.test(n);
+      const gerN = new Set(Object.values(this._natalGerados()));
+      this._imgsNatal = this._imgs.filter((im) => ehNatal(im.arquivo) && !gerN.has(im.arquivo) && !/^mascara_/i.test(im.arquivo) && !/vista de cima/i.test(im.arquivo));
+      this._imgs = this._imgs.filter((im) => !ehNatal(im.arquivo));
       this._agendarMiniaturas(r.miniaturas);
     } catch (e) {
       // sem a lista não dá para saber o que existe: não mexe nas escolhas (senão um Salvar tiraria as imagens da planta)
@@ -1394,7 +1541,7 @@ class CoHousePanel extends HTMLElement {
     }
     // imagens da planta salva que não estão mais na pasta: avisa (ao salvar, os botões ficam sem elas)
     const salvo = this._cfg?.imagens || {};
-    const tem = new Set(this._imgs.map((i) => i.arquivo));
+    const tem = new Set([...this._imgs, ...(this._imgsNatal || [])].map((i) => i.arquivo)); // as da decoração também estão na pasta
     this._imgsSumidas = [...new Set([salvo.base, salvo.cima, ...(Array.isArray(salvo.itens) ? salvo.itens : []).filter((i) => i?.tipo !== "nao").map((i) => i?.arquivo)])]
       .filter((n) => typeof n === "string" && n && !tem.has(n) && !(this._apagar || []).includes(n));
     // escolhas: as salvas, mais sugestão para as imagens novas
@@ -1411,7 +1558,8 @@ class CoHousePanel extends HTMLElement {
       }
       else this._esc[im.arquivo] = this._sugerir(im.arquivo, luzes);
     }
-    for (const k of Object.keys(this._esc)) if (!this._imgs.some((i) => i.arquivo === k)) delete this._esc[k];
+    for (const k of Object.keys(this._esc)) if (!this._imgs.some((i) => i.arquivo === k) && !this._imgsNatal?.some((i) => i.arquivo === k)) delete this._esc[k];
+    this._sincDecLuz();
     this._render();
   }
 
@@ -1445,7 +1593,7 @@ class CoHousePanel extends HTMLElement {
   // A imagem está na planta publicada? (apagar avisa)
   _naPlantaSalva(nome) {
     const im = this._cfg?.imagens || {};
-    return [im.base, im.cima, im.mascara_piso, this._cfg?.robo?.vista_cima].includes(nome) || (im.itens || []).some((i) => i.arquivo === nome && i.tipo !== "nao");
+    return [im.base, im.cima, im.mascara_piso, im.mascara_comodos, this._cfg?.robo?.vista_cima].includes(nome) || (im.itens || []).some((i) => i.arquivo === nome && i.tipo !== "nao");
   }
 
   async _enviarImagens(arquivos) {
@@ -1491,14 +1639,33 @@ class CoHousePanel extends HTMLElement {
       .sort((a, b) => ordem[papel(a)] - ordem[papel(b)] || this._nomeDoArquivo(a.arquivo).localeCompare(this._nomeDoArquivo(b.arquivo), "pt-BR"));
     const lista = doFiltro.filter(acha);
     const chips = filtros.map(([k, rot, f]) => `<button class="chipf${fAtual[0] === k ? " on" : ""}" data-a="img-filtro" data-v="${k}" aria-pressed="${fAtual[0] === k}">${rot} <small class="n">${vivas.filter((im) => f(im) && acha(im)).length}</small></button>`).join("");
-    const sel = lista.find((im) => im.arquivo === this._imgSel) || lista[0] || null;
+    const selN = (this._imgsNatal || []).find((im) => im.arquivo === this._imgSel && !(this._apagar || []).includes(im.arquivo)) || null;
+    const sel = selN || this._imgSel === "natal:" ? null : lista.find((im) => im.arquivo === this._imgSel) || lista[0] || null;
     const cartao = (im) => { const k = this._e(im.arquivo), on = sel?.arquivo === im.arquivo, p = papel(im);
       return `<button class="bib-c${on ? " on" : ""}${p === "nao" ? " mudo" : ""}" data-a="img-sel" data-k="${k}" aria-pressed="${on}" data-busca="${this._e(buscaDe(im))}"${acha(im) ? "" : " hidden"} title="${k}">
         <img data-arq="${k}" src="${this._e(im.miniatura || im.url)}" alt="" loading="lazy">
         <span class="bib-n"><b>${this._ehRgb(im.arquivo) ? `<span class="selo rgb">RGB</span> ` : ""}${this._e(this._nomeDoArquivo(im.arquivo))}</b><small class="${p}">${im.origem === "rascunho" ? `<span class="selo">${im.substitui ? "nova versão" : "nova"}</span> ` : ""}${this._e(rotulo(im))}</small></span></button>`; };
     const base = vivas.find((im) => tipoDe(im) === "base");
     const sec = (t, corpo) => `<section class="sec"><h4>${t}</h4>${corpo}</section>`;
-    const painel = sel ? (() => {
+    const painelN = selN ? (() => { const k = this._e(selN.arquivo), par = this._natalPar(selN.arquivo), conf = this._apagando === selN.arquivo;
+      // prévia RGB como nas normais: sobre a planta escura DA DECORAÇÃO (a com a árvore, se houver), ou só a parte que ganha cor
+      const rgN = this._natalEd().rgb?.[selN.arquivo] || "";
+      const baseN = base ? ((this._imgsNatal || []).find((i) => !(this._apagar || []).includes(i.arquivo) && this._natalPar(i.arquivo) === base.arquivo) || base) : null;
+      const sobreN = this._verAcesa && baseN?.url && rgN;
+      return `<div class="prev" style="position:relative">${sobreN && rgN === "foto" ? `<div style="position:relative;isolation:isolate;background:#000"><img src="${this._e(baseN.url)}" alt=""><img data-arq="${k}" src="${this._e(selN.url)}" alt="${k}" style="position:absolute;inset:0;width:100%;mix-blend-mode:difference"></div>`
+        : sobreN ? `<img src="${this._e(baseN.url)}" alt=""><img data-arq="${k}" src="${this._e(selN.url)}" alt="${k}" style="position:absolute;inset:0;width:100%;mix-blend-mode:lighten">` : `<img data-arq="${k}" src="${this._e(selN.url)}" alt="${k}">`}</div>
+        <div class="sec"><dl class="kv"><dt>Arquivo</dt><dd title="${k}">${k}</dd><dt>Tamanho</dt><dd>${coFmtMB(selN.tamanho)}</dd></dl>
+          ${selN.origem === "rascunho" ? `<p class="dica">Imagem nova: fica no rascunho até você salvar.</p>` : ""}
+          ${rgN && baseN?.url ? `<label class="chk"><input type="checkbox" data-a="ver-acesa" ${this._verAcesa ? "checked" : ""}> ${rgN === "foto" ? "Ver só a parte que ganha cor" : "Ver acesa sobre a planta"}</label>` : ""}</div>
+        ${sec(`Imagem de ${this._e(this._decNome())}`, `<label class="lig-c"><span>Troca esta imagem normal</span><select data-a="natal-par" data-k="${k}"><option value="">nenhuma: é uma luz só da decoração</option>${vivas.map((v) => `<option value="${this._e(v.arquivo)}" ${v.arquivo === par ? "selected" : ""}>${this._e(this._nomeDoArquivo(v.arquivo))}</option>`).join("")}</select></label>
+          <small class="sub-t">${par ? `Com ${this._e(this._decNome())} ligado, esta aparece no lugar dela.` : `Sem par: é uma luz só da decoração${this._esc?.[selN.arquivo]?.luz ? ` (“${this._e(this._esc[selN.arquivo].luz)}”)` : ""}. Na aba Planta, escolha a entidade dela e o pisca. Se ela deveria trocar uma imagem normal, escolha qual.`} A escolha vem pelo nome do arquivo; mude se estiver errada.</small>`)}
+        ${(() => { const rg = this._natalEd().rgb?.[selN.arquivo] || "", op = (v, t) => `<button class="${rg === v ? "on" : ""}" data-a="natal-rgb" data-k="${k}" data-v="${v}" aria-pressed="${rg === v}">${t}</button>`;
+          return `<div class="sec"><label class="chk"><input type="checkbox" data-a="natal-rgb" data-k="${k}" data-v="${rg ? "" : "foto"}" ${rg ? "checked" : ""}> Imagem RGB</label>
+            <small class="sub-t">Marque na imagem de uma luz que pisca ou muda de cor (a árvore acesa): o Co-House separa só a luz, sem pintar a casa inteira.</small>
+            ${rg ? `<div class="rgb-como"><span class="sub-t">Esta imagem é</span><div class="seg" role="group" aria-label="Como é a imagem">${op("foto", "A casa com a luz acesa")}${op("luz", "Só a luz, fundo preto")}</div></div>` : ""}</div>`; })()}
+        <div class="sec"><div class="bts2"><button class="bt" data-a="img-ver" data-k="${k}"><ha-icon icon="mdi:magnify-plus-outline"></ha-icon>Ver grande</button>
+          <button class="bt${conf ? " sim" : ""}" data-a="img-apagar" data-k="${k}"><ha-icon icon="mdi:trash-can-outline"></ha-icon>${conf ? "Apagar?" : "Apagar"}</button></div></div>`; })() : "";
+    const painel = this._imgSel === "natal:" ? this._painelNatal() : selN ? painelN : sel ? (() => {
       const k = this._e(sel.arquivo), p = papel(sel), u = uso.get(sel.arquivo), conf = this._apagando === sel.arquivo;
       const urlBase = base?.url, rgbSel = this._ehRgb(sel.arquivo), sobre = this._verAcesa && urlBase && p === "luz" && rgbSel; // prévia sobre a planta: só ajuda na imagem RGB (fundo preto)
       return `<div class="prev" style="position:relative">${sobre && this._esc[sel.arquivo]?.rgb_foto ? `<div style="position:relative;isolation:isolate;background:#000"><img src="${this._e(urlBase)}" alt=""><img data-arq="${k}" src="${this._e(sel.url)}" alt="${k}" style="position:absolute;inset:0;width:100%;mix-blend-mode:difference"></div>`
@@ -1523,6 +1690,19 @@ class CoHousePanel extends HTMLElement {
           ${p === "luz" ? `<small class="sub-t">Usar como fundo ou como planta do robô tira a imagem de ${this._e(u.nome)}.</small>` : ""}</div>`;
     })() : `<div class="sec"><p class="nota">${vivas.length ? "Nenhuma imagem neste filtro." : "Nenhuma imagem ainda."}</p></div>`;
     const nApagar = (this._apagar || []).length;
+    // Natal (1.0.6): faixa separada, abaixo das imagens normais, com miniaturas como as de cima. A tomada fica na aba
+    // Planta (Adicionar › Natal): aqui só as imagens.
+    const imN = (this._imgsNatal || []).filter((i) => !(this._apagar || []).includes(i.arquivo));
+    const nomeN = (a) => this._nomeDoArquivo(String(a).replace(/\s*\(natal\)(\.[a-z0-9]+)$/i, "$1"));
+    const cartaoN = (im) => { const k = this._e(im.arquivo), on = selN?.arquivo === im.arquivo, par = this._natalPar(im.arquivo);
+      return `<button class="bib-c${on ? " on" : ""}${par ? "" : " mudo"}" data-a="img-sel" data-k="${k}" aria-pressed="${on}" title="${k}">
+        <img data-arq="${k}" src="${this._e(im.miniatura || im.url)}" alt="" loading="lazy">
+        <span class="bib-n"><b>${this._e(nomeN(im.arquivo))}</b><small class="${par ? "luz" : "nao"}">${im.origem === "rascunho" ? `<span class="selo">nova</span> ` : ""}${par ? `Troca: ${this._e(this._nomeDoArquivo(par))}` : `Luz da decoração${this._esc?.[im.arquivo]?.luz ? `: ${this._e(this._esc[im.arquivo].luz)}` : ""}`}</small></span></button>`; };
+    const natalHtml = vivas.length ? `<section class="natal" aria-label="Imagens de ${this._e(this._decNome())}"><div class="natal-faixa" role="separator"><span><ha-icon icon="mdi:pine-tree"></ha-icon>${this._e(this._decNome())}</span></div>
+      <div class="natal-cfg"><button class="bt${this._imgSel === "natal:" ? " pri" : ""}" data-a="img-sel" data-k="natal:" aria-pressed="${this._imgSel === "natal:"}" title="Ligar e desligar a decoração de época"><ha-icon icon="mdi:${this._natalEd().ativo ? "pine-tree" : "pine-tree-variant-outline"}"></ha-icon>${this._e(this._decNome())}: ${this._natalEd().ativo ? "ligado" : "desligado"}</button>
+        <p class="nota">Imagens com a decoração, com os mesmos nomes das normais: cada uma troca a sua par quando ${this._e(this._decNome())} está ligado.</p>
+        <label class="bt"><ha-icon icon="mdi:upload"></ha-icon>Enviar imagens de ${this._e(this._decNome())}<input type="file" accept=".png,.jpg,.jpeg,.webp" multiple data-a="natal-imagens" hidden></label></div>
+      ${imN.length ? `<div class="bib natal-bib">${imN.map(cartaoN).join("")}</div>` : `<p class="nota">Nenhuma imagem de ${this._e(this._decNome())} ainda.</p>`}</section>` : "";
     return `<div class="corpo imgs" style="--insp:${this._ladoW || 360}px">
       <div class="trab solta-area"><div class="tabw">
         <div class="tb">${vivas.length ? chips : ""}<span class="esp"></span>
@@ -1539,6 +1719,7 @@ class CoHousePanel extends HTMLElement {
           <p class="nota busca-img-vazia" role="status"${lista.length ? " hidden" : ""}>${qImg.length ? `Nenhuma imagem com “<b>${this._e(this._buscaImg)}</b>”${fAtual[0] !== "todas" ? ` em ${this._e(fAtual[1])}` : ""}. Procure pelo nome, pelo arquivo, pela luz ou pela entidade.` : "Nenhuma imagem neste filtro."}</p>`
           : `<label class="solta grande"><input type="file" accept=".png,.jpg,.jpeg,.webp" multiple data-a="imagens" hidden><ha-icon icon="mdi:image-multiple-outline"></ha-icon>
             <strong>Envie as imagens renderizadas</strong><span>A casa com tudo apagado e uma imagem por luz acesa, mesma câmera e mesmo tamanho. Ou arraste os arquivos para cá. Ficam no rascunho até você salvar.</span></label>`}
+        ${natalHtml}
       </div></div>
       <div class="insp"><div class="itabs"><span class="itab on">Imagem</span></div><div class="irol">${painel}</div></div>
     </div>`;
@@ -1578,7 +1759,7 @@ class CoHousePanel extends HTMLElement {
   }
 
   _luzesDaPlanta() {
-    const vivas = new Set(this._imgsVivas().map((i) => i.arquivo));
+    const vivas = this._vivasLuz();
     const itens = this._esc
       ? Object.entries(this._esc).filter(([arq, e]) => ["acesa", "cor", "mapa"].includes(e.tipo) && (!this._imgs || vivas.has(arq)))
         .map(([arquivo, e]) => ({ arquivo, tipo: e.tipo, cor: e.cor, luz: (e.luz || this._nomeDoArquivo(arquivo, true)).trim() }))
@@ -1810,7 +1991,7 @@ class CoHousePanel extends HTMLElement {
   // A configuração como ficaria com o rascunho (todas as abas). paraSalvar: tira as entidades extras de opções desligadas.
   _cfgTrabalho(paraSalvar) {
     const esc = this._esc || {};
-    const vivas = this._imgs ? new Set(this._imgsVivas().map((i) => i.arquivo)) : null;
+    const vivas = this._imgs ? this._vivasLuz() : null;
     const vale = ([arq]) => !vivas || vivas.has(arq);
     const ents = Object.entries(esc).filter(vale);
     // "Não usar" também é gravado (13/12/2026): sem isso, ao reabrir, a imagem não aparecia na lista salva e o editor
@@ -1822,8 +2003,15 @@ class CoHousePanel extends HTMLElement {
     const base = this._esc ? ents.find(([, e]) => e.tipo === "base")?.[0] : salvo.base;
     const cima = this._esc ? ents.find(([, e]) => e.tipo === "cima")?.[0] : salvo.cima;
     const { cima: _c, base: _b, ...outros } = salvo;
-    const sh3d = this._sh();
-    return { ...this._cfg, ...(sh3d ? { sh3d } : {}), imagens: { ...outros, ...(this._gerados || {}), ...(base ? { base } : {}), ...(cima ? { cima } : {}), itens },
+    let sh3d = this._sh();
+    // decoração (1.0.6): o móvel das peças escolhidas fica marcado (o card só o mostra com a decoração ligada)
+    if (sh3d?.pecas?.length && Array.isArray(sh3d.moveis)) {
+      const dec = new Set(this._decPecas());
+      sh3d = { ...sh3d, moveis: sh3d.moveis.map((m) => { const { natal: _x, ...r } = m; return m.un ? (dec.has(m.un) ? { ...r, natal: true } : r) : m; }) };
+    }
+    const { natal_gerados: _ng, natal_pecas: _np, ...gerados } = this._gerados || {}, natal = this._natalSalvar();
+    const { natal: _n, ...outros2 } = outros;
+    return { ...this._cfg, ...(sh3d ? { sh3d } : {}), imagens: { ...outros2, ...gerados, ...(base ? { base } : {}), ...(cima ? { cima } : {}), itens, ...(natal ? { natal } : {}) },
       ligacoes: { ...(this._cfg?.ligacoes || {}), luzes: this._ligLimpa(paraSalvar), comodos: this._lig?.comodos || {} }, icons: this._icons || [] };
   }
 
@@ -1934,7 +2122,7 @@ class CoHousePanel extends HTMLElement {
     this._gerado = g;
     g.lista.forEach((b) => { if (b.nome === b.chave) b.nome = coNome(this._hass.states[b.chave], b.chave); }); // ar, sensor…: nome do HA
     this._autoPosicionar(g.lista);
-    const vis = g.lista.filter((b) => !b.oculto);
+    const vis = g.lista.filter((b) => !b.oculto && !this._decEsconde(b));
     const marca = (b) => {
       const s = b.chave === this._sel ? " sel" : "", k = this._e(b.chave), nome = this._e(b.nome + (b.semEntidade ? " (sem entidade)" : ""));
       if (b.forma === "retangulo") return `<div class="ar ret${s}${b.semEntidade ? " sem" : ""}" data-chave="${k}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%" title="${nome}" tabindex="0" role="button" aria-label="Área ${nome}: Enter seleciona, setas movem">
@@ -1973,7 +2161,7 @@ class CoHousePanel extends HTMLElement {
         <div class="palco-w">
           <div class="palco-rol${z > 1 ? " com-zoom" : ""}"><div class="palco${livre ? "" : " com-faixa"}" style="--r:${W / H};--z:${z}">${livre ? "" : this._faixaPrevia()}
             ${robo ? this._rbCimaHtml() + `<div hidden>` : ""}<div class="p4${this._marcando != null ? " marcando" : ""}${this._sel === "robo" && this._rb && !this._rbVerTodos ? " so-robo" : ""}" style="aspect-ratio:${W} / ${H}">
-              <img src="${this._e(base)}" alt="">${vis.map(marca).join("")}${livre ? extra("saudacao") + extra("luzes") : ""}${this._meds.filter((m) => livre || m.onde === "lugar").map(kw).join("")}${this._rbOculto() ? "" : this._rbHtml()}${this._rotulosHtml()}</div>${robo ? "</div>" : ""}
+              <img src="${this._e(base)}" alt="">${vis.map(marca).join("")}${livre ? extra("saudacao") + extra("luzes") : ""}${this._meds.filter((m) => (livre || m.onde === "lugar") && !this._decMedEsconde(m)).map(kw).join("")}${this._rbOculto() ? "" : this._rbHtml()}${this._rotulosHtml()}</div>${robo ? "</div>" : ""}
           </div></div>
           ${livre ? "" : this._faixaPrevia(true)}<div class="fl ferr">${this._menuAddHtml()}<span class="sep" style="margin:4px 2px"></span><button class="ib" data-a="menu-olho" title="Mostrar e esconder" aria-haspopup="menu" aria-expanded="${this._menuFl === "menu-olho"}"><ha-icon icon="mdi:eye-outline"></ha-icon></button><button class="ib" data-a="menu-leg" title="Legenda e atalhos" aria-haspopup="menu" aria-expanded="${this._menuFl === "menu-leg"}"><ha-icon icon="mdi:help-circle-outline"></ha-icon></button></div>
           ${this._menuFl === "menu-olho" ? `<div class="menu menu-fl" role="menu" style="left:min(118px, calc(100cqw - 310px))"><div class="t">Mostrar na planta</div>${[["saudacao", "Saudação"], ["luzes", "Luzes acesas"]].filter(([k]) => ex[k]).map(([k, t]) => `<button class="mi" role="menuitemcheckbox" aria-checked="${!!ex[k].mostrar}" data-a="olho-ex" data-x="${k}"><ha-icon icon="mdi:${ex[k].mostrar ? "checkbox-marked" : "checkbox-blank-outline"}"></ha-icon><span><b>${t}</b></span></button>`).join("")}
@@ -2112,7 +2300,7 @@ class CoHousePanel extends HTMLElement {
   }
 
   _ladoItens(borda) {
-    const g = this._gerado, vis = g.lista.filter((b) => !b.oculto), ocultos = g.lista.filter((b) => b.oculto);
+    const g = this._gerado, vis = g.lista.filter((b) => !b.oculto && !this._decEsconde(b)), ocultos = g.lista.filter((b) => b.oculto && !this._decEsconde(b));
     const it = (k, icone, nome, sub, at = false, dica = "", grupo = "") => `<button class="it${this._sel === k ? " on" : ""}" data-a="sel" data-k="${this._e(k)}" data-busca="${this._e(this._normBusca([nome, sub, k, this._hass.states[k]?.attributes?.friendly_name, grupo, at ? "precisa de atencao" : "", comodo(this._gerado.lista.find((x) => x.chave === k))].filter(Boolean).join(" ")))}"${dica ? ` title="${this._e(dica)}" aria-label="${this._e(`${nome}: ${dica}`)}"` : ""}><ha-icon icon="${icone}"></ha-icon><span>${this._e(nome)}</span>${sub ? `<small${at ? ' style="color:var(--co-aviso-texto)"' : ""}>${this._e(sub)}</small>` : ""}</button>`;
     const grp = (t, l, cl = "") => l.length ? `<div class="grp${cl ? ` ${cl}` : ""}" data-n="${l.length}"><span>${t}</span><span>${l.length}</span></div>${l.join("")}` : "";
     const existe = (e) => !!this._hass.states[e];
@@ -2137,7 +2325,7 @@ class CoHousePanel extends HTMLElement {
       [this._estadoEnt(b.chave) === "indisponível" ? "indisponível" : "", c?.rotulo, comodo(b)].filter(Boolean).join(" · "), this._estadoEnt(b.chave) === "indisponível", "",
       { ar: "ar-condicionado clima", aparelho: "aparelho cortina portao tv som umidificador cena script", cor: "luz luzes com cor rgb led", luz: "luz luzes lampada" }[tipo(b)] + " " + (c?.rotulo || "")); };
     const ex = this._extras || {}, rs = ex.visual?.resumo || "cantos";
-    const meds = this._meds.filter((m) => m.sensor && existe(m.sensor)).map((m) => it(`med:${m.id}`, m.icone || (m.tipo === "estado" ? "mdi:motion-sensor" : "mdi:flash"), m.nome || this._hass.states[m.sensor]?.attributes?.friendly_name || m.sensor, rs === "livre" || m.onde === "lugar" ? "na casa" : "no resumo", false, "", "indicador indicadores sensor"));
+    const meds = this._meds.filter((m) => m.sensor && existe(m.sensor) && !this._decMedEsconde(m)).map((m) => it(`med:${m.id}`, m.icone || (m.tipo === "estado" ? "mdi:motion-sensor" : "mdi:flash"), m.nome || this._hass.states[m.sensor]?.attributes?.friendly_name || m.sensor, rs === "livre" || m.onde === "lugar" ? "na casa" : "no resumo", false, "", "indicador indicadores sensor"));
     const extras = [it("ex:visual", "mdi:view-dashboard-outline", "Visual do card", { livre: "posição livre", ilha: "ilha compacta" }[rs] || "faixa no topo"),
       ex.saudacao?.mostrar ? it("ex:saudacao", "mdi:weather-sunny", "Saudação", rs === "livre" ? "posição livre" : rs === "ilha" ? "na ilha" : "na faixa") : "",
       ex.luzes?.mostrar ? it("ex:luzes", "mdi:lightbulb-group", "Luzes acesas", "visível") : "",
@@ -2174,7 +2362,7 @@ class CoHousePanel extends HTMLElement {
       const k = this._sel.slice(3);
       if (this._extras[k]?.mostrar) return this._ladoExtra(k, borda);
     }
-    const sel = this._gerado.lista.find((b) => b.chave === this._sel && !b.oculto);
+    const sel = this._gerado.lista.find((b) => b.chave === this._sel && !b.oculto && !this._decEsconde(b));
     return sel ? this._ladoBotao(sel, borda) : this._ladoItens(borda0);
   }
 
@@ -2221,6 +2409,28 @@ class CoHousePanel extends HTMLElement {
     o.modelo = this._limpaModelo(v);
     delete o.texto; delete o.titulo; delete o.hora; delete o.data;
     this._empilhar(antes);
+  }
+
+  // Natal (1.0.6): a tomada da árvore liga o Natal (as imagens ficam na aba Imagens, faixa Natal)
+  // Natal (1.0.6): painel da aba Imagens (botão "Natal" da faixa); é o único lugar de ligar e desligar a decoração.
+  _painelNatal() {
+    const nat = this._natalEd(), nome = this._decNome(), imN = (this._imgsNatal || []).filter((i) => !(this._apagar || []).includes(i.arquivo));
+    const comPar = imN.filter((i) => this._natalPar(i.arquivo)).length, ativo = nat.ativo === true;
+    const us = this._sh()?.pecas || [], dec = new Set(this._decPecas());
+    const feitas = this._gerados?.natal_pecas || this._cfg?.imagens?.natal?.pecas_mascara;
+    const mudou = us.length && Array.isArray(feitas) && JSON.stringify([...dec].sort()) !== JSON.stringify([...feitas].sort());
+    const lista = [...us].sort((a, b) => (dec.has(b.id) - dec.has(a.id)) || a.nome.localeCompare(b.nome, "pt-BR"));
+    return `<div class="sec"><h4 style="margin-top:0">Decoração de época</h4>
+        <label class="lig-c"><span>Nome</span><input type="text" class="dec-nome" data-a="natal-nome" value="${this._e(nat.nome || "")}" placeholder="Natal" maxlength="30" spellcheck="false"></label>
+        <label class="chk"><input type="checkbox" data-a="natal-ativo" ${ativo ? "checked" : ""}> ${this._e(nome)} ligado agora</label>
+        <small class="sub-t">${ativo ? `Marcado: a planta usa as imagens de ${this._e(nome)} e mostra as peças da decoração. Desmarque e salve quando tirar a decoração.` : `Desmarcado: a planta é a de sempre. Marque e salve quando montar a decoração.`}</small></div>
+      <div class="sec"><h4>Imagens</h4><small class="sub-t">${imN.length ? `${imN.length} ${imN.length === 1 ? "imagem" : "imagens"} de ${this._e(nome)}, ${comPar} com par.` : `Nenhuma imagem de ${this._e(nome)} ainda.`} Cada uma troca a imagem normal do par. Toque numa delas para ver o par e se é imagem RGB.</small></div>
+      <div class="sec"><h4>Peças da decoração</h4>
+        <small class="sub-t">Móveis do projeto (Sweet Home) que só existem com a decoração ligada: entram e saem do verde do robô e da vista de cima.</small>
+        ${!us.length ? `<p class="nota">Importe o .sh3d de novo (Projeto 3D) para escolher as peças. Até lá, valem as com "Natal" no nome.</p>`
+          : `<div class="dec-lista">${lista.map((u) => `<label class="chk"><input type="checkbox" data-a="natal-peca" data-k="${this._e(u.id)}" ${dec.has(u.id) ? "checked" : ""}> ${this._e(u.nome)}${u.grupo ? ` <small class="sub-t">grupo</small>` : ""}</label>`).join("")}</div>`}
+        ${mudou ? `<p class="aviso">As peças mudaram: gere de novo a máscara (Projeto 3D) para o verde do robô seguir a escolha.</p>` : ""}</div>
+      <div class="sec"><h4>Pisca-pisca</h4><small class="sub-t">Qualquer luz pode piscar: na aba Planta, abra a luz (a imagem dela acesa), escolha a entidade e marque "Piscar quando ligada". Lá também ficam o jeito, o tempo e o brilho.</small></div>`;
   }
 
   _ladoExtra(k, borda) {
@@ -2310,7 +2520,9 @@ class CoHousePanel extends HTMLElement {
       const nomeE = (e) => coNome(this._hass.states[e], e, e);
       const opcoesSel = this._hass.states[lig.color_entity]?.attributes?.options || [];
       const comSeletor = lig.opcoes?.cor ?? !!lig.color_entity; // a caixinha marcada já pede o seletor (antes de escolher a entidade)
-      const vivas = this._imgsVivas();
+      // imagens da faixa da decoração também (a árvore acesa, um pisca-pisca): escolhida aqui, vira luz só da decoração
+      const ehDec = (a) => /\(natal\)\.[a-z0-9]+$/i.test(a);
+      const vivas = [...this._imgsVivas(), ...(this._imgsNatal || []).filter((i) => !(this._apagar || []).includes(i.arquivo))];
       const usada = (e) => ["acesa", "cor", "mapa"].includes(e?.tipo);
       const luzDe = (a) => (this._esc[a]?.luz || this._nomeDoArquivo(a, true)).trim();
       const doGrupo = (a) => usada(this._esc[a]) && grupo.includes(luzDe(a));
@@ -2319,14 +2531,14 @@ class CoHousePanel extends HTMLElement {
       const marcadas = imgs.filter((im) => doGrupo(im.arquivo));
       // busca (13/12/2026): pelo nome da imagem, pelo arquivo, pelo botão onde ela está ou "rgb". Filtra sem redesenhar
       // (_filtrarTh), para não atrapalhar quem está digitando.
-      const buscaDe = (im) => this._normBusca([this._nomeDoArquivo(im.arquivo), im.arquivo, luzDe(im.arquivo), this._lig.luzes[luzDe(im.arquivo)]?.botao, this._ehRgb(im.arquivo) ? "rgb" : ""].filter(Boolean).join(" "));
+      const buscaDe = (im) => this._normBusca([this._nomeDoArquivo(im.arquivo), im.arquivo, luzDe(im.arquivo), this._lig.luzes[luzDe(im.arquivo)]?.botao, this._ehRgb(im.arquivo) ? "rgb" : "", ehDec(im.arquivo) ? `decoracao ${this._decNome()}` : ""].filter(Boolean).join(" "));
       const numDe = (a) => marcadas.findIndex((im) => im.arquivo === a) + 1;
       const th = (im, i) => {
         const a = im.arquivo, e = this._esc[a] || {}, on = doGrupo(a), n = on ? luzDe(a) : "", k = this._e(a);
         const ent = on ? ligDe(n).entity : "";
         const rgb = this._ehRgb(a);
         const info = on ? (e.tipo === "cor" && comSeletor && e.cor ? `<em>${this._e(e.cor)}</em>` : e.tipo === "mapa" ? `<em>RGB · ${this._e(ent ? nomeE(ent) : "falta o controle")}</em>` : "")
-          : usada(e) ? `<em class="outra">${rgb ? "RGB · " : ""}em: ${this._e(this._lig.luzes[luzDe(a)]?.botao || luzDe(a))}</em>` : rgb ? `<em>RGB</em>` : "";
+          : usada(e) ? `<em class="outra">${rgb ? "RGB · " : ""}em: ${this._e(this._lig.luzes[luzDe(a)]?.botao || luzDe(a))}</em>` : rgb ? `<em>RGB</em>` : ehDec(a) ? `<em>${this._e(this._decNome())}</em>` : "";
         return `<button class="th${on ? " on" : ""}${rgb ? " rgb" : ""}" data-a="th" data-k="${k}" data-q="${this._e(buscaDe(im))}" data-i="${i}"${on ? ` data-n="${numDe(a)}"` : ""} aria-pressed="${on}" title="${k}${rgb ? " · imagem RGB" : ""}"><img data-arq="${k}" src="${this._e(im.miniatura || im.url)}" alt="" loading="lazy"><span>${this._e(this._nomeDoArquivo(a))}</span>${info}</button>`;
       };
       const limTh = Math.max(6, marcadas.length);
@@ -2366,8 +2578,16 @@ class CoHousePanel extends HTMLElement {
       luzHtml = `
         <div class="sec"><h4>Entidade</h4>${this._campoEnt(main, "entity", "Entidade do botão: luz, interruptor, ar, cortina, TV, cena…", marcadas.some((im) => luzDe(im.arquivo) === main && this._esc[im.arquivo].tipo === "mapa") ? ["light"] : LIGA)}
           ${iguais.length ? `<small class="sub-t">Mesma entidade de: ${this._e(iguais.join(", "))}. As luzes acendem juntas, num botão só.</small>` : ""}
-          <div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="cor" ${comSeletor ? "checked" : ""}>Muda de cor por um seletor (uma imagem por cor)</label>
-            ${comSeletor ? `<div class="sub">${this._campoEnt(main, "color_entity", "Seletor de cor", ["input_select", "select"])}${opcoesSel.length ? `<div class="dica">Opções: ${this._e(opcoesSel.join(", "))}</div>` : ""}</div>` : ""}</div>
+          ${(() => { const dec = (lig.opcoes?.decoracao ?? /natal/i.test(main)) === true;
+            return `<div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="decoracao" ${dec ? "checked" : ""}>Faz parte da decoração “${this._e(this._decNome())}”</label>
+              <small class="sub-t">${dec ? "Só aparece na planta com a decoração ligada (aba Imagens, faixa da decoração)." : "Marque na luz de uma decoração de época (árvore, pisca-pisca)."}</small></div>
+            ${dec ? "" : `<div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="cor" ${comSeletor ? "checked" : ""}>Muda de cor por um seletor (uma imagem por cor)</label>
+            ${comSeletor ? `<div class="sub">${this._campoEnt(main, "color_entity", "Seletor de cor", ["input_select", "select"])}${opcoesSel.length ? `<div class="dica">Opções: ${this._e(opcoesSel.join(", "))}</div>` : ""}</div>` : ""}</div>`}`; })()}
+          <div class="g"><label class="op chk-l"><input type="checkbox" data-a="lig-op" data-l="${L}" data-o="piscar" ${lig.opcoes?.piscar ? "checked" : ""}>Piscar quando ligada (pisca-pisca)</label>
+            ${lig.opcoes?.piscar ? (() => { const o = lig.opcoes, modo = o.piscar_modo || "colorido", t = +o.piscar_tempo || 3.6, b = +o.piscar_brilho || 100;
+              return `<div class="sub pisca-op"><label class="lig-c"><span>Jeito</span><select data-a="lig-pisca" data-l="${L}" data-o="piscar_modo">${[["colorido", "Colorido (troca as cores)"], ["suave", "Suave (acende devagar, vai aumentando)"], ["pisca", "Pisca (liga e desliga)"], ["aleatorio", "Aleatório (mistura os três)"]].map(([v, r]) => `<option value="${v}" ${modo === v ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+                <label class="lig-c"><span>Tempo de cada ciclo: <b>${String(t).replace(".", ",")} s</b></span><input type="range" min="1" max="10" step="0.5" value="${t}" data-a="lig-pisca" data-l="${L}" data-o="piscar_tempo" aria-label="Tempo de cada ciclo, em segundos"></label>
+                <label class="lig-c"><span>Brilho: <b>${b}%</b></span><input type="range" min="10" max="100" step="5" value="${b}" data-a="lig-pisca" data-l="${L}" data-o="piscar_brilho" aria-label="Brilho, em porcentagem"></label></div>`; })() : ""}</div>
           </div>${secImgs}${secSegurar}`;
     } else {
       const ic = this._icons.find((i) => i.entity === sel.chave);
@@ -2429,6 +2649,7 @@ class CoHousePanel extends HTMLElement {
           <div class="mais-w"><button class="ib" data-a="item-menu" aria-haspopup="menu" aria-expanded="${!!this._itemMenu}" title="Mais ações" aria-label="Mais ações"><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
           ${this._itemMenu ? `<div class="menu mais" role="menu"><button class="mi perigo" role="menuitem" data-a="med-excluir" data-m="${id}"><ha-icon icon="mdi:delete-outline"></ha-icon><span><b>Excluir indicador</b><small>dá para desfazer</small></span></button></div>` : ""}</div></div>
         <div class="g"><span>Tipo</span>${segM("tipo", estado ? "estado" : "consumo", [["consumo", "Consumo (W)"], ["estado", "Sensor / estado"]])}</div>
+        <div class="g"><label class="op chk-l"><input type="checkbox" data-a="med-dec" data-m="${id}" ${this._decMed(m) ? "checked" : ""}>Faz parte da decoração “${this._e(this._decNome())}”</label><small class="sub-t">Só aparece na planta com a decoração ligada.</small></div>
         <div class="g">${this._campoBusca(`data-a="med" data-m="${id}" data-c="sensor"`, m.sensor || "", estado ? "Entidade (presença, movimento, porta…)" : "Sensor de potência (W)", estado ? ["*"] : ["potencia"])}</div>
         <div class="g">${txt("nome", "Nome", estado ? "Ex.: Presença na sala" : "Ex.: Fogão")}</div>
         ${livre ? "" : `<div class="g"><span>Onde aparece</span>${segM("onde", noLugar ? "lugar" : "resumo", [["resumo", "No resumo"], ["lugar", "Num lugar da casa"]])}<small class="sub-t">${noLugar ? "Num lugar: um ícone na planta, perto do aparelho." : "No resumo: na pílula de cima, junto do robô (consumo da casa, temperatura externa)."}</small></div>`}
@@ -2489,7 +2710,11 @@ class CoHousePanel extends HTMLElement {
     const { calibrar, celulasDoMapa } = await import(`/co_house/static/co-house-calibrar.js?v=${this._versao || ""}`);
     const comodos = (this._sh()?.comodos || []).filter((c) => c.nome && c.pontos?.length >= 3);
     const m = await this._rbMapa();
-    const cal = calibrar(m.mapa, await celulasDoMapa(m.mapa), comodos);
+    const cel = await celulasDoMapa(m.mapa), cal = calibrar(m.mapa, cel, comodos);
+    { // de que cômodo do robô é um ponto (unidades do robô: 10 por célula a partir da origem); 0 = fora/parede
+      const W = m.mapa.largura, H = m.mapa.altura, [ox, oy] = m.mapa.origem.map(Number);
+      cal.salaEm = (rx, ry) => { const x = Math.round(rx / 10 + ox), y = Math.round(ry / 10 + oy); if (x < 0 || y < 0 || x >= W || y >= H) return 0; const v = cel[y * W + x]; return v && v < 0xf0 ? v >> 2 : 0; };
+    }
     cal.total = comodos.length; cal.mapaId = m.mapa_id;
     return { cal, comodos, m };
   }
@@ -2516,8 +2741,105 @@ class CoHousePanel extends HTMLElement {
     return r?.response || {};
   }
 
+  // Prévia (1.0.6): calcula o que o ajuste faria e mostra na planta; não manda nada para o robô
+  async _rbDivPreparar() {
+    if (!this._rb || this._rbOcupado) return;
+    this._rbOcupado = true; this._rbDivLog = null; this._render();
+    try {
+      const { previa } = await import(`/co_house/static/co-house-divisoes.js?v=${this._versao || ""}`);
+      const { cal, comodos } = await this._rbCalcular();
+      this._rbCal = cal;
+      this._rbDivPrevia = previa(cal, comodos);
+    } catch (e) {
+      this._rbDivPrevia = null;
+      this._rbMsg = { erro: true, texto: `Não deu para preparar a prévia: ${this._erroTexto(e, "o robô não respondeu.", "co_vacuum")}` };
+    }
+    this._rbOcupado = false; this._render();
+  }
+
+  // linhas de corte e cômodos a juntar da prévia, na planta (mesma projeção dos cômodos: GEO-001)
+  _rbDivPreviaSvg() {
+    const itens = this._rbDivPrevia, cam = this._rbCam();
+    if (!itens?.length || !cam || !this._baseWH) return "";
+    const [W, H] = this._baseWH, pr = CoHouseSh3d.projetor(cam, W, H);
+    const pct = (q) => { const [x, y] = pr(q[0], q[1], 0); return this._rbAj((x / W) * 100, (y / H) * 100).map((v) => v.toFixed(2)); };
+    const pisos = this._rbComodos();
+    return itens.map((p, i) => {
+      if (p.tipo === "cortar") { const [a, b] = p.seg.map(pct);
+        return `<line class="rb-corte" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"><title>${i + 1}. cortar entre ${this._e(p.nomes.join(" e "))}</title></line>`; }
+      const c = pisos.find((x) => x.nome === p.comodo);
+      return c ? `<polygon class="rb-juntar" points="${c.pts.map((q) => this._rbAj(q[0], q[1]).join(",")).join(" ")}"><title>${i + 1}. juntar ${this._e(p.comodo)}</title></polygon>` : "";
+    }).join("");
+  }
+
+  // número de cada passo no meio da linha de corte (HTML por cima: texto no SVG esticado sairia torto)
+  _rbDivPreviaNums() {
+    const itens = this._rbDivPrevia, cam = this._rbCam();
+    if (!itens?.length || !cam || !this._baseWH) return "";
+    const [W, H] = this._baseWH, pr = CoHouseSh3d.projetor(cam, W, H), pisos = this._rbComodos();
+    return itens.map((p, i) => {
+      let x, y;
+      if (p.tipo === "cortar") { const m = [(p.seg[0][0] + p.seg[1][0]) / 2, (p.seg[0][1] + p.seg[1][1]) / 2], q = pr(m[0], m[1], 0); [x, y] = this._rbAj((q[0] / W) * 100, (q[1] / H) * 100); }
+      else { const c = pisos.find((k) => k.nome === p.comodo); if (!c) return ""; [x, y] = coCentroPoligono(c.pts.map((q) => this._rbAj(q[0], q[1]))); }
+      return `<span class="rb-passo ${p.tipo}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%" aria-hidden="true">${i + 1}</span>`;
+    }).join("");
+  }
+
+  // Zonas proibidas / sem pano (1.0.6, melhoria C). Ficam SÓ no robô (o Co-House não guarda): a lista vem do
+  // Co-Vacuum (co_vacuum/robos › zonas, null = o robô ainda não contou) e volta inteira pelo co_vacuum.set_zones.
+  _rbZonasInfo() { return coRoboDoCoVacuum(this._rbLista, this._rb?.entidade)?.zonas; }
+  _rbZonasAtuais() {
+    if (this._rbZonasRasc && this._rbZonasRasc.eid === this._rb?.entidade) return this._rbZonasRasc.lista;
+    return (this._rbZonasInfo() || []).map((z) => ({ tipo: z.tipo, pontos: z.pontos.map((q) => [Math.round(q[0]), Math.round(q[1])]) }));
+  }
+  _rbZonasMudar(fn) { const l = this._rbZonasAtuais().map((z) => ({ ...z })); fn(l); this._rbZonasRasc = { eid: this._rb.entidade, lista: l }; this._render(); }
+  _rbParaPct(rx, ry) {
+    const c = this._rbCalibrado(), cam = this._rbCam();
+    if (!c?.roboParaCm || !cam || !this._baseWH) return null;
+    const [W, H] = this._baseWH, [x, y] = c.roboParaCm(rx, ry), q = CoHouseSh3d.projetor(cam, W, H)(x, y, 0);
+    return this._rbAj((q[0] / W) * 100, (q[1] / H) * 100);
+  }
+  _rbZonasSvg() {
+    if (this._sel !== "robo" || !this._rb) return "";
+    return this._rbZonasAtuais().map((z, i) => { const pts = z.pontos.map((q) => this._rbParaPct(q[0], q[1]));
+      return pts.every(Boolean) ? `<polygon class="rb-zona ${z.tipo === "sem_pano" ? "sem-pano" : "proibida"}" points="${pts.map((p) => p.map((v) => v.toFixed(2)).join(",")).join(" ")}"><title>Zona ${i + 1}</title></polygon>` : ""; }).join("")
+      + (this._rbZonaA ? (() => { const p = this._rbZonaA; return `<circle class="rb-zona-a" cx="${p.px}" cy="${p.py}" r=".6"/>`; })() : "");
+  }
+  _rbZonasNums() {
+    if (this._sel !== "robo" || !this._rb) return "";
+    return this._rbZonasAtuais().map((z, i) => { const pts = z.pontos.map((q) => this._rbParaPct(q[0], q[1]));
+      if (!pts.every(Boolean)) return ""; const [x, y] = coCentroPoligono(pts);
+      return `<span class="rb-passo zona ${z.tipo === "sem_pano" ? "sem-pano" : ""}" style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%" aria-hidden="true">${i + 1}</span>`; }).join("");
+  }
+  // dois toques na planta = os cantos; o retângulo segue as paredes da casa (feito em cm do chão) e vai em 4 pontos
+  _rbZonaCanto(px, py) {
+    const c = this._rbCalibrado();
+    if (!c?.chao) return;
+    if (!this._rbZonaA) { this._rbZonaA = { px, py }; this._marcando = "zona"; this._render(); return; }
+    const a = c.chao(this._rbZonaA.px, this._rbZonaA.py), b = c.chao(px, py);
+    this._rbZonaA = null;
+    if (Math.abs(a[0] - b[0]) < 20 || Math.abs(a[1] - b[1]) < 20) { this._rbMsg = { erro: true, texto: "Zona pequena demais (menos de 20 cm). Toque em dois cantos opostos." }; this._render(); return; }
+    const cm = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+    const pontos = cm.map((q) => c.cmParaRobo(q[0], q[1]).map((v) => Math.max(-32767, Math.min(32767, Math.round(v)))));
+    this._rbZonasMudar((l) => l.push({ tipo: this._rbZonaTipo || "proibida", pontos }));
+  }
+  async _rbZonasEnviar() {
+    if (!this._rbZonasRasc || this._rbOcupado) return;
+    this._rbOcupado = true; this._render();
+    try {
+      await this._rbServico("set_zones", { zones: this._rbZonasRasc.lista.map((z) => ({ type: z.tipo, points: z.pontos })) });
+      this._rbZonasRasc = null; this._rbZonasConfirma = false;
+      this._rbMsg = { texto: "✓ Zonas enviadas ao robô. O app da marca mostra as mesmas." };
+      this._rbLista = undefined; setTimeout(() => this._rbCarregarLista(), 3000);
+    } catch (e) {
+      this._rbMsg = { erro: true, texto: `Não deu para enviar as zonas: ${this._erroTexto(e, "o robô não respondeu.", "co_vacuum")}` };
+    }
+    this._rbOcupado = false; this._render();
+  }
+
   async _rbDivisoes() {
     if (!this._rb || this._rbOcupado) return;
+    this._rbDivPrevia = null;
     const { proximoPasso } = await import(`/co_house/static/co-house-divisoes.js?v=${this._versao || ""}`);
     this._rbOcupado = true; this._rbDivLog = ["Começando…"]; this._render();
     const log = (t) => { this._rbDivLog = [...this._rbDivLog, t]; this._render(); };
@@ -2527,7 +2849,11 @@ class CoHousePanel extends HTMLElement {
       for (let passo = 1; passo <= 16; passo++) {
         const { cal, comodos } = await this._rbCalcular();
         const p = proximoPasso(cal, comodos, tentados);
-        if (!p) { log("✓ As divisões do robô batem com a planta."); break; }
+        if (!p) {
+          const falta = [...cal.juntos.map((j) => `${j.comodos.join(" + ")} juntos no ${j.sala}`), ...cal.repartidos.map((q) => `${q.comodo} repartido (${q.salas.join(", ")})`)];
+          log(falta.length ? `Parei: o robô não aceitou deixar igual. Falta: ${falta.join("; ")}. Dá para terminar no app da marca.` : "✓ As divisões do robô batem com a planta.");
+          break;
+        }
         log(`${passo}. ${p.texto}…`);
         const res = p.tipo === "cortar" ? await this._rbServico("split_room", { room: p.sala, start: p.a, end: p.b })
           : await this._rbServico("merge_rooms", { rooms: p.salas });
@@ -2536,6 +2862,7 @@ class CoHousePanel extends HTMLElement {
         for (let t = 0; t < 15 && !mudou; t++) { await espera(2000); try { mudou = (await this._rbMapa()).mapa_id !== cal.mapaId; } catch (e) { /* tenta de novo */ } }
         if (!mudou) { tentados.add(p.chave); log("   o mapa do robô não mudou; pulando este passo."); continue; }
         log("   feito.");
+        for (const k of p.esquecer || []) tentados.delete(k); // o cômodo mudou: o corte recusado pode dar agora
       }
       if (this._rbDivNomes) {
         const { cal } = await this._rbCalcular();
@@ -2609,7 +2936,13 @@ class CoHousePanel extends HTMLElement {
       const auto = (this._rb.calib_chao || []).map((p) => ({ px: p.x, py: p.y, rx: p.rx, ry: p.ry })); // encaixe automático pelo mapa do robô
       const pts = auto.length >= 2 ? auto : (this._rb.calib || []).filter((p) => Number.isFinite(p.px) && Number.isFinite(p.py)).map((p) => { const q = chao(p.px, p.py); return { px: q[0], py: q[1], rx: p.rx, ry: p.ry }; });
       const c = coHouseCalibrar(pts, 1);
-      if (c) return { ...c, porChao: true, auto: auto.length >= 2, paraRobo: (px, py) => { const q = chao(px, py); return c.paraRobo(q[0], q[1]); } };
+      if (c) {
+        // inversa (robô → cm do chão): a conta é afim, então 3 pontos bastam para achar e inverter a matriz
+        const o = c.paraRobo(0, 0), ex = c.paraRobo(100, 0), ey = c.paraRobo(0, 100);
+        const a = (ex[0] - o[0]) / 100, b = (ey[0] - o[0]) / 100, d = (ex[1] - o[1]) / 100, e = (ey[1] - o[1]) / 100, det = a * e - b * d;
+        const roboParaCm = Math.abs(det) < 1e-12 ? null : (rx, ry) => { const u = rx - o[0], v = ry - o[1]; return [(e * u - b * v) / det, (-d * u + a * v) / det]; };
+        return { ...c, porChao: true, auto: auto.length >= 2, chao, cmParaRobo: c.paraRobo, roboParaCm, paraRobo: (px, py) => { const q = chao(px, py); return c.paraRobo(q[0], q[1]); } };
+      }
     }
     return coHouseCalibrar(this._rb.calib, W / H);
   }
@@ -2636,7 +2969,7 @@ class CoHousePanel extends HTMLElement {
     }).join("");
     const teste = this._rbTeste ? `<div class="rb-pin teste" style="left:${this._rbTeste.px}%;top:${this._rbTeste.py}%" title="Teste">✓</div>` : "";
     const pisos = (this._sel === "robo" ? this._rbComodos() : []).map((c) => ({ ...c, pts: c.pts.map((q) => this._rbAj(q[0], q[1])) }));
-    const svg = pisos.length ? `<svg class="rb-pisos" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${pisos.map((c) => `<polygon points="${c.pts.map((q) => q.join(",")).join(" ")}"/>`).join("")}</svg>` +
+    const svg = pisos.length ? `<svg class="rb-pisos" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${pisos.map((c) => `<polygon points="${c.pts.map((q) => q.join(",")).join(" ")}"/>`).join("")}${this._rbDivPreviaSvg()}${this._rbZonasSvg()}</svg>${this._rbDivPreviaNums()}${this._rbZonasNums()}` +
       pisos.map((c) => { const [cx, cy] = coCentroPoligono(c.pts); // mesma conta do card (centro pela área)
         const curto = Number.isFinite(c.sala) ? String(c.sala) : String(c.nome).slice(0, 3);
         return `<span class="rb-piso-rot" style="left:${cx}%;top:${cy}%" title="${this._e(c.nome)}${Number.isFinite(c.sala) ? ` · nº ${c.sala}` : ""}"><span class="rl">${this._e(c.nome)}${Number.isFinite(c.sala) ? ` · ${c.sala}` : ""}</span><span class="rc">${this._e(curto)}</span></span>`; }).join("") : "";
@@ -2732,10 +3065,24 @@ class CoHousePanel extends HTMLElement {
         <small class="sub-t">A calibração preenche os números. Mude só se "Limpar cômodo" mandar o robô para o cômodo errado.</small>` : ""}
       ${pisos.length ? `<div class="lnk"><a data-a="robo-corrigir">${this._rbCorrigir ? "Pronto" : "Corrigir números à mão"}</a></div>` : ""}
       ${prob.length ? `<small class="sub-t aviso-t">As divisões do robô não batem com a planta:<br>• ${prob.map((t) => this._e(t)).join("<br>• ")}</small>
-        <div class="bts2"><button class="bt pri" data-a="robo-divisoes" ${this._rbOcupado ? "disabled" : ""}>${this._rbDivConfirma ? "Toque de novo para confirmar" : "Ajustar as divisões pela planta"}</button></div>
+        ${this._rbDivPrevia ? `<div class="rb-previa" role="status"><b>O que vai mudar no robô</b>${this._rbDivPrevia.length ? `<ol>${this._rbDivPrevia.map((p) => `<li><i class="${p.tipo}"></i>${p.tipo === "cortar" ? `Cortar entre <b>${this._e(p.nomes[0])}</b> e <b>${this._e(p.nomes[1])}</b>` : `Juntar <b>${this._e(p.comodo)}</b> (${p.salas.join(" + ")})`}</li>`).join("")}</ol>
+          <small class="sub-t">Na planta: <span class="lg-corte">linha vermelha</span> = corte; <span class="lg-juntar">amarelo</span> = cômodo que vira um só. Se o robô recusar um passo, o ajuste tenta outro jeito.</small>` : `<small class="sub-t">Não achei divisas na planta para cortar. Corrija os números à mão.</small>`}</div>
+        <div class="bts2"><button class="bt" data-a="robo-div-cancelar">Cancelar</button>${this._rbDivPrevia.length ? `<button class="bt pri" data-a="robo-divisoes" ${this._rbOcupado ? "disabled" : ""}>Aplicar no robô</button>` : ""}</div>`
+        : `<div class="bts2"><button class="bt pri" data-a="robo-div-ver" ${this._rbOcupado ? "disabled" : ""}>Ver o que vai mudar</button></div>`}
         <small class="sub-t">Corta e junta os cômodos <b>no robô</b> (o app da marca também muda), um passo por vez, conferindo pelo mapa. O robô não anda.</small>
         <label class="op chk-l"><input type="checkbox" data-a="robo-div-nomes" ${this._rbDivNomes ? "checked" : ""}>Dar aos cômodos do robô os nomes da planta (senão ficam "room1", "room2"…)</label>` : cal ? `<small class="sub-t ok-t">✓ As divisões do robô batem com a planta.</small>` : ""}
       ${this._rbDivLog?.length ? `<div class="rb-log" role="log" aria-live="polite">${this._rbDivLog.map((t) => `<small class="sub-t">${this._e(t)}</small>`).join("")}</div>` : ""}`, ` <a>${pisos.length}</a>`) : "";
+    // zonas proibidas / sem pano (só robô com zonas no Co-Vacuum e calibrado pelo chão)
+    const zInfo = info ? info.zonas : undefined, zonas = this._rbZonasAtuais(), zMudou = !!this._rbZonasRasc && this._rbZonasRasc.eid === r.entidade;
+    const zonasHtml = zInfo !== undefined && c?.chao ? sec("Zonas proibidas", `
+      ${zInfo === null && !zMudou ? `<small class="sub-t aviso-t">O robô ainda não contou as zonas que já tem. Enviar daqui <b>troca todas</b> as zonas dele (as do app da marca também).</small>` : ""}
+      ${zonas.length ? `<div class="rb-zonas">${zonas.map((z, i) => `<div class="cm"><span><b class="zn ${z.tipo === "sem_pano" ? "sem-pano" : ""}">${i + 1}</b> ${z.tipo === "sem_pano" ? "Sem pano" : "Proibida"}</span>
+        <span class="zb"><button class="link" data-a="robo-zona-tipo" data-i="${i}">${z.tipo === "sem_pano" ? "virar proibida" : "virar sem pano"}</button><button class="ib" data-a="robo-zona-tirar" data-i="${i}" title="Tirar a zona ${i + 1}" aria-label="Tirar a zona ${i + 1}"><ha-icon icon="mdi:close"></ha-icon></button></span></div>`).join("")}</div>` : `<small class="sub-t">${zInfo === null && !zMudou ? "" : "Nenhuma zona. "}Proibida: o robô não entra. Sem pano: entra só sem o pano (tapete).</small>`}
+      <div class="bts2"><button class="bt${this._marcando === "zona" ? " pri" : ""}" data-a="robo-zona-nova" ${zonas.length >= 10 ? "disabled" : ""}>${this._marcando === "zona" ? (this._rbZonaA ? "Toque no canto oposto…" : "Toque num canto da zona…") : "Desenhar zona"}</button>
+        <select data-a="robo-zona-novo-tipo" aria-label="Tipo da zona nova" style="flex:1;min-width:0;width:auto"><option value="proibida" ${this._rbZonaTipo !== "sem_pano" ? "selected" : ""}>Proibida</option><option value="sem_pano" ${this._rbZonaTipo === "sem_pano" ? "selected" : ""}>Sem pano</option></select></div>
+      ${zMudou ? `<div class="bts2"><button class="bt" data-a="robo-zona-descartar">Desfazer</button><button class="bt pri" data-a="robo-zona-enviar" ${this._rbOcupado ? "disabled" : ""}>${this._rbZonasConfirma ? "Toque de novo: trocar todas" : "Enviar ao robô"}</button></div>
+        <small class="sub-t">Ainda não foi para o robô. Enviar troca as zonas dele por estas ${zonas.length}.</small>` : ""}`,
+      ` <a>${zonas.length}</a>`) : "";
     // calibração manual, passo a passo (os mesmos pontos, comandos e marcação de hoje)
     const passo = (p, i) => {
       const ok = Number.isFinite(p.px), at = this._marcando === i || (!ok && (r.calib || []).findIndex((q) => !Number.isFinite(q.px)) === i);
@@ -2769,7 +3116,7 @@ class CoHousePanel extends HTMLElement {
       ${sec("Aparelho", `<select data-a="robo" data-c="entidade" aria-label="Robô"><option value="">— escolha —</option>${opcoes.map(([v, t]) => `<option value="${this._e(v)}" ${r.entidade === v ? "selected" : ""}>${this._e(t)}</option>`).join("")}</select>
         ${r.entidade ? `<small class="sub-t ent-id">Entidade: ${this._e(r.entidade)}</small>` : ""}
         ${lista === null ? `<small class="sub-t">Para limpar cômodo, área e ponto, instale a integração <b>Co-Vacuum</b>. Sem ela, só aparecem a situação e os botões.</small>` : dicaCv}`)}
-      ${encaixe}${manual || !cam ? manualHtml : ""}${comodos}
+      ${encaixe}${manual || !cam ? manualHtml : ""}${comodos}${zonasHtml}
       ${sec("Na planta", `${this._rbBaseHtml()}<div class="dica">${Array.isArray(r.base_chao) ? "Posição arrastada: marcada na vista de cima (Avançado)." : "Posição arrastada: arraste o ícone na planta; o canto amarelo muda o tamanho"} · ${Math.round((r.escala || 1) * 100)}%</div>
         <div class="lbl">Suavidade do movimento</div><div style="display:flex;align-items:center;gap:10px"><input type="range" min="0" max="5" step="1" value="${r.vivo_suave ?? 2}" data-a="robo-vivo" data-c="vivo_suave" style="flex:1" aria-label="Suavidade do movimento"><b style="font-size:12.5px;font-weight:500">${["0 · tempo real", "1 · segue de perto", "2 · suave", "3", "4", "5 · bem macio"][r.vivo_suave ?? 2]}</b></div>
         <label class="chk"><input type="checkbox" data-a="robo-vivo" data-c="vivo_prever" ${r.vivo_prever ? "checked" : ""}> Adivinhar o caminho entre uma posição e outra <small class="sub-t">mais fluido, pode errar nas curvas</small></label>`)}
@@ -2886,10 +3233,18 @@ class CoHousePanel extends HTMLElement {
     if (a === "robo-aj3d-zerar") { delete this._rb.ajuste3d; this._render(); return true; }
     if (a === "robo-calibrar") { this._rbCalibrar(); return true; }
     if (a === "robo-div-nomes") { this._rbDivNomes = !!el.checked; return true; }
-    if (a === "robo-divisoes") {
-      if (!this._rbDivConfirma) { this._rbDivConfirma = true; this._render(); return true; }
-      this._rbDivConfirma = false; this._rbDivisoes(); return true;
+    if (a === "robo-zona-nova") { this._rbZonaA = null; this._marcando = this._marcando === "zona" ? null : "zona"; this._render(); return true; }
+    if (a === "robo-zona-novo-tipo") { this._rbZonaTipo = el.value; return true; }
+    if (a === "robo-zona-tipo") { this._rbZonasMudar((l) => { const z = l[+el.dataset.i]; if (z) z.tipo = z.tipo === "sem_pano" ? "proibida" : "sem_pano"; }); return true; }
+    if (a === "robo-zona-tirar") { this._rbZonasMudar((l) => l.splice(+el.dataset.i, 1)); return true; }
+    if (a === "robo-zona-descartar") { this._rbZonasRasc = null; this._rbZonasConfirma = false; this._render(); return true; }
+    if (a === "robo-zona-enviar") {
+      if (this._rbZonasInfo() === null && !this._rbZonasConfirma) { this._rbZonasConfirma = true; this._render(); return true; }
+      this._rbZonasEnviar(); return true;
     }
+    if (a === "robo-div-ver") { this._rbDivPreparar(); return true; }
+    if (a === "robo-div-cancelar") { this._rbDivPrevia = null; this._render(); return true; }
+    if (a === "robo-divisoes") { if (this._rbDivPrevia?.length) this._rbDivisoes(); return true; }
     if (a === "robo-auto-limpar") { delete this._rb.calib_chao; this._rbMsg = { texto: "Voltou a usar os pontos marcados à mão." }; this._render(); return true; }
     if (a === "robo-corrigir") { this._rbCorrigir = !this._rbCorrigir; this._render(); return true; }
     if (a === "robo-avanc") { this._rbAjustes = !this._rbAjustes; this._render(); return true; }
@@ -2913,7 +3268,7 @@ class CoHousePanel extends HTMLElement {
   _faixaPrevia(alto = false) {
     const ex = this._extras || {}, ilha = ex.visual?.resumo === "ilha";
     const ic = (n) => `<ha-icon icon="mdi:${n}"></ha-icon>`;
-    const meds = this._meds.filter((m) => m.onde !== "lugar").map((m) => {
+    const meds = this._meds.filter((m) => m.onde !== "lugar" && !this._decMedEsconde(m)).map((m) => {
       const pv = this._previaIndicador(m), k = `med:${m.id}`;
       return `<button class="fp-med${this._sel === k ? " sel" : ""}${this._piscando(k) ? " pisca" : ""}" data-a="sel" data-k="${this._e(k)}" title="${this._e(m.nome || "Indicador")}: tocar para configurar">${pv.emoji ? `<span aria-hidden="true">${this._e(pv.emoji)}</span>` : ic(String(pv.icone).replace(/^mdi:/, ""))}<span>${this._e(pv.txt || m.nome || "Indicador")}</span></button>`;
     }).join("");
@@ -3075,6 +3430,7 @@ class CoHousePanel extends HTMLElement {
       const b = caixa.getBoundingClientRect(), px = lim(((ev.clientX - b.left) / b.width) * 100), py = lim(((ev.clientY - b.top) / b.height) * 100);
       const m = this._marcando;
       this._marcando = null;
+      if (m === "zona") { this._rbZonaCanto(px, py); return; }
       if (m === "teste") {
         const c = this._rbCalibrado();
         if (c) { const [rx, ry] = c.paraRobo(px, py); this._rbTeste = { px, py }; this._rbIr(rx, ry, px, py); }
@@ -3235,7 +3591,7 @@ class CoHousePanel extends HTMLElement {
     return { ...semCel, ...cel, ...resumo, image: g.image, layers: g.layers, icons: g.icons, botoes: this._botoes, aplicado_em: agora,
       mostrar_saudacao: ex.saudacao.mostrar, mostrar_luzes: ex.luzes.mostrar, saudacao_pos: pos(ex.saudacao), luzes_pos: pos(ex.luzes),
       saudacao_opcoes: ex.saudacao.op || {}, luzes_opcoes: ex.luzes.op || {},
-      medidores: this._meds.filter((m) => m.sensor), ...(this._rb?.entidade ? { robo: this._rbParaSalvar() } : {}) };
+      medidores: this._meds.filter((m) => m.sensor).map((m) => { const { natal: _n, ...r } = m; return this._decMed(m) ? { ...r, natal: true } : r; }), ...(this._rb?.entidade ? { robo: this._rbParaSalvar() } : {}) };
   }
 
   // Salvar: publica o rascunho inteiro de uma vez (configuração + imagens novas + apagadas), conferindo a revisão.
@@ -3589,6 +3945,8 @@ class CoHousePanel extends HTMLElement {
     if (a === "th") { // miniatura: marca ou desmarca a imagem neste botão
       const b = sel(), k = el.dataset.k;
       if (!b?.luz || !k) return false;
+      // imagem da faixa da decoração posta numa luz: é luz só da decoração (não troca imagem normal)
+      if (/\(natal\)\.[a-z0-9]+$/i.test(k)) { const e = this._natalEd(); e.pares = { ...e.pares, [k]: "" }; }
       const e = this._esc[k] || { tipo: "nao" }, usada = ["acesa", "cor", "mapa"].includes(e.tipo);
       const n0 = usada ? (e.luz || this._nomeDoArquivo(k, true)).trim() : "", grupo = this._grupoLuzes(b);
       if (usada && grupo.includes(n0)) { this._tirarDoBotao(b, k, n0); this._render(); return true; }
@@ -3647,6 +4005,12 @@ class CoHousePanel extends HTMLElement {
       const b = agora.find((x) => x.luz === l) || (c === "entity" && v ? agora.find((x) => x.chave === v && !x.oculto) : null);
       if (b && b.luz !== l && c === "entity") this._avisar(`${coNome(this._hass.states[v], v)} já estava no botão "${b.nome}": os dois viraram um botão só. Desfaça (Ctrl+Z) para separar.`);
       if (b && b.chave !== this._sel) { this._sel = b.chave; this._render(); }
+      return true;
+    }
+    if (a === "lig-pisca") { // jeito, tempo e brilho do pisca-pisca (1.0.6)
+      const l = el.dataset.l, lig = this._lig.luzes[l] = { ...(this._lig.luzes[l] || {}) };
+      lig.opcoes = { ...(lig.opcoes || {}), [el.dataset.o]: el.dataset.o === "piscar_modo" ? el.value : +el.value };
+      this._render();
       return true;
     }
     if (a === "lig-op") {
@@ -3776,6 +4140,33 @@ class CoHousePanel extends HTMLElement {
     if (a === "passo-sel") { el.dataset.p = el.value; a = "passo"; }
     if (a === "passo") { this._passo = +el.dataset.p; this._msg = null; this._apagando = null; this._menuAdd = this._legenda = false; if (this._passo !== 3) this._sel = null; this._render(); return; }
     if (a === "imagens") { if (el.files?.length) this._enviarImagens(el.files); return; }
+    if (a === "natal-imagens") { if (el.files?.length) this._enviarNatal(el.files); return; }
+    if (a === "natal-ativo") {
+      const antes = this._estadoPlanta(), e = this._natalEd();
+      e.ativo = el.type === "checkbox" ? !!el.checked : !(e.ativo === true);
+      e.entidade = "";
+      this._render(); this._empilhar(antes);
+      return;
+    }
+    if (a === "natal-nome") { const antes = this._estadoPlanta(); this._natalEd().nome = el.value.trim().slice(0, 30); this._render(); this._empilhar(antes); return; }
+    if (a === "natal-peca") {
+      const antes = this._estadoPlanta(), e = this._natalEd(), dec = new Set(this._decPecas());
+      if (el.checked) dec.add(el.dataset.k); else dec.delete(el.dataset.k);
+      e.pecas = [...dec];
+      this._render(); this._empilhar(antes);
+      return;
+    }
+    if (a === "med-dec") { const antes = this._estadoPlanta(), m = this._meds.find((x) => String(x.id) === el.dataset.m); if (m) m.decoracao = !!el.checked; this._render(); this._empilhar(antes); return; }
+    if (a === "natal-ent" || a === "natal-quando" || a === "natal-par" || a === "natal-rgb") {
+      const antes = this._estadoPlanta(), e = this._natalEd();
+      if (a === "natal-ent") e.entidade = el.value.trim();
+      if (a === "natal-quando") e.quando = el.value === "conectada" ? "conectada" : "ligada";
+      if (a === "natal-par") { e.pares = { ...e.pares, [el.dataset.k]: el.value }; this._sincDecLuz(); }
+      if (a === "natal-rgb") e.rgb = { ...(e.rgb || {}), [el.dataset.k]: el.dataset.v || "" };
+      this._render();
+      this._empilhar(antes);
+      return;
+    }
     if (a === "img-papel") { // fundo da planta ou planta do robô: uma de cada; a anterior fica sem uso
       const antes = this._estadoPlanta(), k = el.dataset.k, v = el.dataset.v === "cima" ? "cima" : "base";
       Object.entries(this._esc).forEach(([x, e]) => { if (e.tipo === v) this._esc[x] = { ...e, tipo: "nao" }; });
@@ -3803,7 +4194,7 @@ class CoHousePanel extends HTMLElement {
     }
     if (a === "img-ir") { this._passo = 3; this._sel = el.dataset.c || null; this._msg = null; this._render(); return; }
     if (a === "img-apagar") {
-      const k = el.dataset.k, im = this._imgs?.find((x) => x.arquivo === k);
+      const k = el.dataset.k, im = this._imgs?.find((x) => x.arquivo === k) || this._imgsNatal?.find((x) => x.arquivo === k);
       if (!im) return;
       if (this._apagando !== k) { this._apagando = k; this._render(); return; } // 2º toque confirma
       this._apagando = null;
@@ -3846,13 +4237,24 @@ class CoHousePanel extends HTMLElement {
     if (a === "img-restaurar") { const antes = this._estadoPlanta(); this._apagar = []; this._render(); this._empilhar(antes); return; }
     if (a === "img-sel") { this._imgSel = el.dataset.k || null; this._render(); return; }
     if (a === "img-filtro") { this._imgFiltro = el.dataset.v; this._render(); return; }
-    if (a === "img-ver") { const im = this._imgs?.find((x) => x.arquivo === el.dataset.k); this._zoom = im?.url || null; this._zoomNome = el.dataset.k; this._render(); return; }
+    if (a === "img-ver") { const im = this._imgs?.find((x) => x.arquivo === el.dataset.k) || this._imgsNatal?.find((x) => x.arquivo === el.dataset.k); this._zoom = im?.url || null; this._zoomNome = el.dataset.k; this._render(); return; }
     if (a === "zoom-fechar") { this._zoom = null; this._render(); return; }
     if (this._passo === 3) await this._acaoPlanta(a, el);
   }
 }
 
 CoHousePanel.css = `
+  .natal { margin-top: 20px; }
+  .natal-faixa { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; color: var(--secondary-text-color); }
+  .natal-faixa::before, .natal-faixa::after { content: ""; flex: 1; border-top: 1px solid var(--divider-color); }
+  .natal-faixa span { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+  .natal-faixa ha-icon { --mdc-icon-size: 18px; color: var(--co-ok); }
+  .natal-cfg { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 8px 0 12px; }
+  .natal-cfg .nota { flex: 1 1 320px; margin: 0; }
+  .dec-nome { width: 100%; box-sizing: border-box; height: 40px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--divider-color); background: rgba(255,255,255,.03); color: var(--primary-text-color); font: inherit; font-size: 14px; }
+  .dec-lista { display: grid; gap: 2px; max-height: 260px; overflow: auto; margin-top: 6px; padding: 4px 0; }
+  .pisca-op { display: grid; gap: 8px; margin-top: 6px; }
+  .pisca-op input[type="range"] { width: 100%; accent-color: var(--primary-color); }
   :host { ${CO_TOKENS} ${CO_TOKENS_TEMA} ${CO_TIPO} --co-r-campo: 8px; --co-r-bloco: var(--ha-card-border-radius, 12px); display: block; height: 100%; background: var(--primary-background-color); color: var(--primary-text-color); font-family: var(--co-fonte); }
   .topo { display: flex; align-items: center; gap: 8px; height: var(--header-height, 56px); padding: 0 12px 0 4px; box-sizing: border-box;
           background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); border-bottom: var(--app-header-border-bottom, none); }
@@ -4018,6 +4420,23 @@ CoHousePanel.css = `
   .rb-cima-emo { text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   .rb-pisos { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
   .rb-pisos polygon { fill: rgba(79,195,247,.08); stroke: rgba(129,212,250,.7); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .rb-pisos .rb-corte { stroke: var(--co-erro); stroke-width: 3px; stroke-dasharray: 8 5; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .rb-pisos polygon.rb-juntar { fill: color-mix(in srgb, var(--co-alerta) 22%, transparent); stroke: var(--co-alerta); stroke-width: 2px; }
+  .rb-passo { position: absolute; z-index: 5; transform: translate(-50%, -50%); min-width: 20px; height: 20px; padding: 0 4px; box-sizing: border-box; border-radius: 10px; display: grid; place-items: center; font: 700 var(--co-f-rotulo)/1 var(--co-fonte); color: #fff; background: var(--co-erro); box-shadow: 0 1px 3px rgba(0,0,0,.5); pointer-events: none; }
+  .rb-pisos polygon.rb-zona { fill: color-mix(in srgb, var(--co-erro) 25%, transparent); stroke: var(--co-erro); stroke-width: 2px; stroke-dasharray: 4 3; }
+  .rb-pisos polygon.rb-zona.sem-pano { fill: color-mix(in srgb, var(--co-info) 25%, transparent); stroke: var(--co-info); }
+  .rb-pisos .rb-zona-a { fill: var(--co-erro); }
+  .rb-passo.zona.sem-pano, .zn.sem-pano { background: var(--co-info); color: #000; }
+  .rb-zonas .cm { display: flex; justify-content: space-between; align-items: center; }
+  .rb-zonas .zb { display: flex; align-items: center; gap: 4px; }
+  .zn { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; font-size: var(--co-f-rotulo); color: #fff; background: var(--co-erro); }
+  .rb-passo.juntar { background: var(--co-alerta); color: #000; }
+  .rb-previa { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--secondary-background-color); }
+  .rb-previa ol { margin: 6px 0 4px; padding-left: 20px; }
+  .rb-previa li { margin: 2px 0; }
+  .rb-previa li i { display: inline-block; width: 12px; height: 3px; margin-right: 6px; vertical-align: middle; }
+  .rb-previa li i.cortar, .lg-corte { color: var(--co-erro); } .rb-previa li i.cortar { background: currentColor; }
+  .rb-previa li i.juntar { height: 10px; background: color-mix(in srgb, var(--co-alerta) 60%, transparent); border-radius: 2px; } .lg-juntar { color: var(--co-aviso-texto); }
   .rb-piso-rot .rc { display: none; } .rb-piso-rot.aperto .rl { display: none; } .rb-piso-rot.aperto .rc { display: inline; }
   .rb-piso-rot { position: absolute; transform: translate(-50%, calc(-50% + var(--dy, 0px))); z-index: 4; pointer-events: none; padding: 1px 6px; border-radius: 999px;
     background: rgba(0,0,0,.6); color: #e1f5fe; font: 600 12px/1.4 system-ui, sans-serif; white-space: nowrap; }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.6
+- Robô (editor): "Ver o que vai mudar" mostra na planta os cortes e as junções antes de aplicar as divisões no robô; o
+  corte atravessa o cômodo do robô de ponta a ponta; se o robô recusar, a tela diz o que faltou (sem dizer que bateu).
+- Robô (editor): zonas proibidas (desenhar com dois toques, tipo "proibida" ou "sem pano", enviar ao robô, desfazer).
+- Robô (card): painel mais enxuto; "Ajustes do robô" abre o aparelho no HA (cronograma, pano, peças). Com o robô na
+  base, "Ver a última limpeza" mostra a rota da limpeza anterior (na planta e de cima).
+- Verde da limpeza só no chão que aparece na imagem: máscara por cômodo (não vaza para o cômodo da frente) e todo móvel
+  esconde o chão que cobre (suspenso na altura real). A rota do cômodo em limpeza também fica só no chão dele. Gere de
+  novo a máscara no Projeto 3D.
+- Decoração de época (ex.: Natal): faixa própria na aba Imagens, com nome e "ligado agora". Imagem com par troca a
+  normal (planta escura, luzes perto da árvore); imagem sem par vira luz só da decoração. Peças do projeto escolhidas
+  entram e saem do verde do robô e da vista de cima. Desligada, a luz, o botão e o indicador da decoração somem.
+- Qualquer luz pode piscar ("Piscar quando ligada"): jeito colorido, suave, pisca ou aleatório, tempo e brilho. Imagem
+  "a casa com a luz acesa" pisca só a luz (a casa não muda de cor).
+
 ## 1.0.5
 - Lista de Itens: no menu dos Excluídos, as explicações ("volta para a planta…", "tira da configuração…") ficam
   alinhadas à esquerda e usam a largura toda (antes ficavam espremidas à direita, em várias linhas).
