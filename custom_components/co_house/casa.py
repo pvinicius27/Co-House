@@ -7,6 +7,7 @@ Pastas de cada casa (0.17, protocolo 2):
 - imagens/             as imagens publicadas (o card usa estas).
 - rascunhos/<sessão>/  imagens enviadas ou geradas pelo editor e ainda não salvas. Não afetam a planta publicada.
 - historico/           as versões anteriores (config-AAAAMMDD-HHMMSS-mmm.json; "-f" = guardada antes de salvar por cima).
+- historico/nomes.json  plantas guardadas com nome {versão: nome}: não somem com o tempo.
 - cofre/<impressão>    imagens publicadas que foram trocadas ou apagadas, enquanto alguma versão guardada ainda as usa.
 - miniaturas/<impressão>.webp  miniaturas do editor (os renders originais não são tocados).
 - publicando.json      diário de uma publicação em andamento; se o HA cair no meio, a publicação é terminada na próxima vez.
@@ -31,9 +32,7 @@ from typing import Any
 from .const import ARQ_CONFIG
 
 PROTOCOLO = 3  # 3 desde 13/12/2026 (imagens com outra entidade no mesmo botão, marca do editor); editor e card que gravam têm de mandar este número (os antigos, em cache, são recusados)
-HIST_RECENTES = 20  # versões mais novas sempre guardadas
-HIST_DIAS = 30  # mais a última de cada dia, nestes dias
-HIST_FORCADOS = 10  # mais as guardadas antes de um "salvar por cima"
+HIST_RECENTES = 3  # versões sem nome guardadas (as mais novas); as com nome ficam sempre
 DIAS_RASCUNHO = 14  # rascunho de imagens esquecido some depois disso
 LADO_MINIATURA = 400  # px (o maior lado)
 ARQ_DIARIO = "publicando.json"
@@ -206,9 +205,10 @@ class Casa:
             return self._publicar(config, {}, set(), forcado=False, mover=False)
 
     def publicar(self, config: dict[str, Any], revisao: str | None, forcar: bool = False, sessao: str | None = None,
-                 apagar: list[str] | None = None) -> tuple[dict[str, Any], str]:
+                 apagar: list[str] | None = None, guardar_como: str | None = None) -> tuple[dict[str, Any], str]:
         """Salvar do editor: confere a revisão, publica as imagens do rascunho e grava a configuração.
-        revisao = a que o editor leu ("" = leu a casa vazia). forcar = o usuário confirmou salvar por cima."""
+        revisao = a que o editor leu ("" = leu a casa vazia). forcar = o usuário confirmou salvar por cima.
+        guardar_como = nome para a planta de antes (o "começar do zero"): fica guardada sem prazo."""
         with _trava(self.pasta):
             self.recuperar()
             self._conferir(revisao, forcar)
@@ -217,7 +217,7 @@ class Casa:
             if sdir and sdir.is_dir():
                 novos = {p.name: p for p in sdir.iterdir() if _eh_imagem(p)}
             apaga = {nome_imagem(n) for n in (apagar or [])} - set(novos)
-            salvo = self._publicar(config, novos, apaga, forcado=forcar, mover=True, sessao_dir=sdir)
+            salvo = self._publicar(config, novos, apaga, forcado=forcar, mover=True, sessao_dir=sdir, guardar_como=guardar_como)
             self.podar()
             return salvo, self.revisao()
 
@@ -273,7 +273,7 @@ class Casa:
         return dict(sorted(m.items()))
 
     def _publicar(self, config: dict[str, Any], novos: dict[str, Path], apaga: set[str], *, forcado: bool, mover: bool,
-                  sessao_dir: Path | None = None) -> dict[str, Any]:
+                  sessao_dir: Path | None = None, guardar_como: str | None = None) -> dict[str, Any]:
         limpa = self._limpar(config)
         limpa["arquivos"] = self._manifesto(novos, apaga)
         texto = json.dumps(limpa, ensure_ascii=False, indent=1)
@@ -289,7 +289,7 @@ class Casa:
                     _copiar_atomico(p, destino)
         # 2. a versão de antes vai para o histórico (com o manifesto das imagens dela)
         if self.arq.is_file():
-            self._guardar_historico(self.arq.read_bytes(), forcado)
+            self._guardar_historico(self.arq.read_bytes(), forcado, guardar_como)
         # 3. diário: daqui em diante, se cair, a publicação é terminada depois
         diario = {"config": texto, "novos": {n: str(p) for n, p in novos.items()}, "apagar": sorted(apaga), "mover": mover,
                   "sessao": str(sessao_dir) if sessao_dir else None}
@@ -337,7 +337,51 @@ class Casa:
             return True
 
     # ---------- histórico ----------
-    def _guardar_historico(self, bruto: bytes, forcado: bool) -> None:
+    def _nomes(self) -> dict[str, str]:
+        """Plantas guardadas com nome: {arquivo da versão: nome}."""
+        try:
+            d = json.loads((self.historico_dir / "nomes.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in d.items() if v} if isinstance(d, dict) else {}
+
+    def _por_nome(self, arquivo: str, nome: str) -> None:
+        nomes = {k: v for k, v in self._nomes().items() if (self.historico_dir / k).is_file()}
+        nome = " ".join(str(nome or "").split())[:80]
+        if nome:
+            nomes[arquivo] = nome
+        else:
+            nomes.pop(arquivo, None)
+        _gravar_atomico(self.historico_dir / "nomes.json", json.dumps(nomes, ensure_ascii=False, indent=1).encode("utf-8"))
+
+    def _ja_tem_nome(self) -> bool:
+        """A planta publicada é igual a uma guardada com nome (ou não há planta)? Então não precisa de outro nome."""
+        def corpo(p: Path) -> Any:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return {k: v for k, v in d.items() if k != "arquivos"} if isinstance(d, dict) else None
+
+        try:
+            atual = corpo(self.arq)
+        except (OSError, ValueError):
+            return True
+        for nome in self._nomes():
+            try:
+                if corpo(self.historico_dir / nome) == atual:
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def nomear(self, arquivo: str, nome: str) -> None:
+        """Dá nome a uma versão (fica guardada sem prazo); nome vazio = volta a ser uma versão comum."""
+        if not RE_HIST.fullmatch(str(arquivo)):
+            raise Falha("Versão inválida.")
+        with _trava(self.pasta):
+            if not (self.historico_dir / arquivo).is_file():
+                raise Falha("Essa versão não existe mais.")
+            self._por_nome(arquivo, nome)
+
+    def _guardar_historico(self, bruto: bytes, forcado: bool, nome_planta: str | None = None) -> None:
         try:
             d = json.loads(bruto.decode("utf-8"))
         except ValueError:
@@ -354,6 +398,8 @@ class Casa:
                 break
             agora += timedelta(milliseconds=1)
         _gravar_atomico(self.historico_dir / nome, bruto)
+        if nome_planta:
+            self._por_nome(nome, nome_planta)
         self._podar_historico()
 
     def _versoes(self) -> list[tuple[datetime, bool, Path]]:
@@ -367,15 +413,11 @@ class Casa:
         return sorted(out, key=lambda x: x[0], reverse=True)
 
     def _podar_historico(self) -> None:
-        """Guarda as 20 mais novas, a última de cada dia (30 dias) e as 10 últimas de antes de salvar por cima."""
+        """Guarda as com nome e as 3 mais novas sem nome; o resto sai (e o cofre solta as imagens que só elas usavam)."""
         v = self._versoes()
-        manter = {p for _, _, p in v[:HIST_RECENTES]}
-        limite, dias = datetime.now() - timedelta(days=HIST_DIAS), set()
-        for quando, _f, p in v:
-            if quando >= limite and quando.date() not in dias:
-                dias.add(quando.date())
-                manter.add(p)
-        manter.update([p for _, f, p in v if f][:HIST_FORCADOS])
+        nomes = self._nomes()
+        manter = {p for _, _, p in v if p.name in nomes}
+        manter.update([p for _, _, p in v if p.name not in nomes][:HIST_RECENTES])
         for _, _, p in v:
             if p not in manter:
                 p.unlink(missing_ok=True)
@@ -383,9 +425,10 @@ class Casa:
     def historico(self) -> list[dict[str, Any]]:
         """Versões guardadas (mais nova primeiro), com o que dá para reconhecer cada uma."""
         out = []
+        nomes = self._nomes()
         for quando, forcado, p in self._versoes():
             info: dict[str, Any] = {"arquivo": p.name, "tamanho": p.stat().st_size, "quando": quando.isoformat(timespec="seconds"),
-                                    "forcado": forcado}
+                                    "forcado": forcado, **({"nome": nomes[p.name]} if p.name in nomes else {})}
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
                 info["botoes"] = len([i for i in d.get("icons") or [] if isinstance(i, dict) and not i.get("oculto")])
@@ -430,7 +473,14 @@ class Casa:
                     novos[nome] = guardada
                 else:
                     faltando.append(nome)
-            salvo = self._publicar(dados, novos, set(), forcado=forcar, mover=False)
+            # as imagens que não são desta versão saem (vão para o cofre): senão uma casa se mistura com a outra
+            apaga: set[str] = set()
+            if manifesto and self.imagens.is_dir():
+                apaga = {i.name for i in self.imagens.iterdir() if _eh_imagem(i) and i.name not in manifesto}
+            guardar_como = None
+            if arquivo in self._nomes() and not self._ja_tem_nome():
+                guardar_como = f"Planta de {datetime.now():%d/%m/%Y às %H:%M}"  # troca de casa: a de agora também não some
+            salvo = self._publicar(dados, novos, apaga, forcado=forcar, mover=False, guardar_como=guardar_como)
             self.podar()
             return {"config": salvo, "revisao": self.revisao(), "faltando": sorted(faltando)}
 
@@ -475,6 +525,24 @@ class Casa:
                 for p in self.miniaturas.iterdir():
                     if p.is_file() and (p.suffix != ".webp" or p.stem not in vivas):
                         p.unlink(missing_ok=True)
+
+
+PUBLICAS = {"imagens": 2, "miniaturas": 2, "rascunhos": 3}  # pastas que o navegador pode ler e quantas partes tem o caminho
+
+
+def arquivo_publico(base: Path, casa: str, resto: str) -> Path | None:
+    """A foto pedida pelo navegador, ou None. Só imagem, só destas pastas e nunca fora da pasta da casa."""
+    partes = str(resto).split("/")
+    if not re.fullmatch(r"[a-z0-9_]{1,60}", str(casa)) or len(partes) != PUBLICAS.get(partes[0]):
+        return None
+    if any(p in ("", ".", "..") or "\\" in p or ":" in p or "\0" in p for p in partes):
+        return None
+    pasta = Path(base) / casa
+    p = pasta.joinpath(*partes)
+    try:
+        return p if _eh_imagem(p) and p.resolve().is_relative_to(pasta.resolve()) else None
+    except OSError:
+        return None
 
 
 def casas(base: Path) -> list[str]:

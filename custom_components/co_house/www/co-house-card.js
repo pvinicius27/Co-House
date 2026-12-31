@@ -504,7 +504,7 @@ function coRoboDoCoVacuum(robos, entidade) {
 }
 
 // Aparelhos que não são luz (14/12/2026): ficam fora de "Luzes acesas" e do "Desligar todas"
-const CO_NAO_LUZ = /^(climate|cover|media_player|humidifier|scene|script)\./;
+const CO_NAO_LUZ = /^(climate|water_heater|vacuum|cover|media_player|humidifier|scene|script)\./; // não são luzes: fora da contagem e do "Desligar todas"
 
 class CoHouseCard extends HTMLElement {
   constructor() {
@@ -530,6 +530,7 @@ class CoHouseCard extends HTMLElement {
   _usarCasa(casa, config) {
     if (!casa || casa !== this._cardConfig?.casa || !config || typeof config !== "object") return;
     this._casaPedida = casa;
+    this._casaVez = (this._casaVez || 0) + 1;
     this._casaConfig = config;
     this._casaErro = "";
     this._casaTentativas = 0;
@@ -546,12 +547,15 @@ class CoHouseCard extends HTMLElement {
     if (this._casaPedida === casa) return;
     this._casaPedida = casa;
     clearTimeout(this._casaTentaT);
+    const vez = (this._casaVez = (this._casaVez || 0) + 1); // duas leituras juntas: só a última vale (a outra pode trazer a planta de antes)
     try {
       const r = await this._hass.connection.sendMessagePromise({ type: "co_house/config", casa });
+      if (vez !== this._casaVez) return;
       this._casaConfig = r?.config || {};
       this._casaErro = "";
       this._casaTentativas = 0;
     } catch (e) {
+      if (vez !== this._casaVez) return;
       // falhou (HA reiniciando, sem rede, arquivo danificado): a planta que já estava na tela fica; tenta de novo sozinho
       this._casaConfig = this._casaConfig || {};
       this._casaErro = e?.code === "danificado" ? "O arquivo da planta está danificado. Um administrador pode voltar uma versão salva no item Casa da barra lateral."
@@ -605,6 +609,7 @@ class CoHouseCard extends HTMLElement {
     window.removeEventListener("resize", this._resizeHandler);
     window.removeEventListener("orientationchange", this._resizeHandler);
     this._restoreTick(false);
+    this._cortinas?.fechar();
   }
 
   set hass(hass) {
@@ -631,6 +636,7 @@ class CoHouseCard extends HTMLElement {
     for (const i of this._iconDefinitions()) add([i.entity, i.power, i.hold, i.holdFallback, i.fallback, i.restore, i.saved]);
     add(this._config.lights_on_sensor);
     for (const m of this._medidores()) add([m.sensor, m.texto_entidade]);
+    for (const d of this._config.sh3d?.aberturas || this._config.sh3d?.cortinas || []) for (const c of d.camadas || []) add(c.entidade);
     this._usadasDe = this._config;
     this._usadas = [...ids];
     this._preCarregar();
@@ -675,8 +681,16 @@ class CoHouseCard extends HTMLElement {
     setTimeout(comecar, 0);
   }
 
-  static getStubConfig() {
+  // Card novo no painel: já vem com a casa desta instalação
+  static async getStubConfig(hass) {
+    try { const r = await hass.connection.sendMessagePromise({ type: "co_house/casas" }); if (r?.padrao) return { casa: r.padrao }; } catch (e) { /* integração fora do ar: fica o exemplo */ }
     return { casa: "casa" };
+  }
+
+  // Editor do card pela tela: só a casa (a planta se monta no item da barra lateral)
+  static getConfigForm() {
+    return { schema: [{ name: "casa", required: true, selector: { text: {} } }], computeLabel: () => "Casa",
+      computeHelper: () => "O nome da casa em minúsculas, sem acento. A planta se monta no item da barra lateral." };
   }
 
   getCardSize() {
@@ -699,6 +713,10 @@ class CoHouseCard extends HTMLElement {
     const st = this._state(entityId), dom = String(entityId || "").split(".")[0];
     if (dom === "cover") return st === "open" || st === "opening";
     if (dom === "media_player") return !!st && !["off", "standby", "unavailable", "unknown"].includes(st);
+    // 29/12/2026: aparelhos que, ligados, dizem o que estão fazendo (e não "on"): ar e aquecedor = o modo (frio, quente…);
+    // robô = limpando ou voltando. Desligado, parado, indisponível ou desconhecido: desligado. O "on" continua valendo
+    if (dom === "climate" || dom === "water_heater") return !!st && !["off", "unavailable", "unknown"].includes(st);
+    if (dom === "vacuum") return ["on", "cleaning", "returning"].includes(st);
     return st === "on";
   }
 
@@ -1237,7 +1255,9 @@ class CoHouseCard extends HTMLElement {
 
   _versioned(src) {
     if (!src || src.includes("?")) return src;
-    return `${src}?v=${CO_FLOORPLAN_IMG_VERSION}`;
+    // foto da casa trocada com o mesmo nome (salvar ou voltar versão): a impressão dela no endereço, senão o navegador mostra a antiga
+    const nome = /\/co_house\/arquivos\//.test(src) && decodeURIComponent(src.split("/").pop().replace(/%(?![0-9a-f]{2})/gi, "%25")), h = nome && this._config?.arquivos?.[nome];
+    return `${src}?v=${CO_FLOORPLAN_IMG_VERSION}${h ? `-${String(h).slice(0, 8)}` : ""}`;
   }
 
   _attr(entityId, name) {
@@ -1371,11 +1391,16 @@ class CoHouseCard extends HTMLElement {
     return null;
   }
 
+  // Quanto a imagem aparece pelo brilho da luz: 1 = inteira; sem brilho informado (interruptor, liga e desliga), inteira
+  _nivelBrilho(brilho) {
+    const b = Number(brilho);
+    return brilho !== null && brilho !== undefined && Number.isFinite(b) ? Math.min(1, Math.max(0.1, Math.pow(b / 255, 0.6))) : 1;
+  }
+
   _renderRgbLayer(layer) {
     const view = this._rgbView(layer);
     if (!view) return "";
-    const brightness = Number(view.brightness);
-    const level = view.brightness !== null && Number.isFinite(brightness) ? Math.max(0.1, Math.pow(brightness / 255, 0.6)) : 1;
+    const level = this._nivelBrilho(view.brightness);
     // Efeito (Soft, Colorful…): a planta mostra a cor que a entidade informa, sem simular cores (13/12/2026). O efeito
     // se escolhe no controle nativo do HA. A chave antiga "rgb_effects" da configuração é aceita e ignorada.
     return `
@@ -1433,7 +1458,10 @@ class CoHouseCard extends HTMLElement {
         }
       }
 
-      return `<img class="light-layer" src="${this._escapeHtml(src)}" alt="">`;
+      // foto comum de uma luz com brilho (28/12/2026): mais fraca ou mais forte, sem precisar de imagem RGB
+      const luz = layer.type === "color" ? layer.controlEntity : layer.entity;
+      const nivel = String(luz || "").startsWith("light.") && this._isOn(luz) ? this._nivelBrilho(this._attr(luz, "brightness")) : 1;
+      return `<img class="light-layer" src="${this._escapeHtml(src)}" alt=""${nivel < 1 ? ` style="opacity:${nivel.toFixed(3)}"` : ""}>`;
     }).join("");
   }
 
@@ -1441,7 +1469,16 @@ class CoHouseCard extends HTMLElement {
     const iconSize = Number(this._config.icon_size || 0);
     const cssSize = iconSize > 0 ? `${iconSize}px` : "var(--co-floorplan-icon-size)";
 
-    return this._iconDefinitions().map((cfg) => {
+    // Ícones no mesmo ponto (29/12/2026): da mesma entidade, fica um só; de entidades diferentes, vão para o lado
+    const avista = (c) => !["circulo", "retangulo"].includes(c.forma) && c.aparencia !== "invisivel", postos = [], ao = new Map();
+    const lista = this._iconDefinitions().filter((c) => {
+      if (!avista(c)) return true;
+      const perto = postos.filter((o) => Math.hypot(o.x - c.x, (o.y - c.y) / 2) < 1.8);
+      if (perto.some((o) => o.entity === c.entity)) return false;
+      if (perto.length) ao.set(c, perto.length);
+      postos.push(c); return true;
+    });
+    return lista.map((cfg) => {
       const item = this._resolveCfg(cfg);
       const state = this._state(item.entity);
       const { powerOff, rgbView, on: aceso } = this._botaoAceso(item);
@@ -1488,7 +1525,7 @@ class CoHouseCard extends HTMLElement {
       const w = Math.max(0.5, Math.min(100, Number(item.w) || 6)), h = Math.max(0.5, Math.min(100, Number(item.h) || 8));
       const extraClass = `${forma ? ` area area-${forma}` : ""}${aparencia ? ` ap-${aparencia}` : ""}${item.kind === "climate" && this._modoResumo() ? " clima" : ""}`;
       const extraStyle = forma === "circulo" ? `width:${w}%;height:auto;aspect-ratio:1;`
-        : forma === "retangulo" ? `width:${w}%;height:${h}%;border-radius:6px;` : "";
+        : forma === "retangulo" ? `width:${w}%;height:${h}%;border-radius:6px;` : ao.has(cfg) ? `margin-left:${ao.get(cfg) * 36}px;` : "";
       if (aparencia) labelHtml = labelHtml.replace("icon-label", "icon-label ap-label");
 
       return `
@@ -3394,7 +3431,7 @@ class CoHouseCard extends HTMLElement {
     const sel = this._modoCom?.sel || [], ativ = this._roboComodosAtivos?.nomes || [];
     const esc = Math.max(box[2], box[3]) / 100; // 1% do tamanho da casa, para letras e traços
     const vista = r.vista_cima || this._config.imagens?.cima; // escolhida no robô, ou a "Vista de cima" da etapa 2
-    const foto = vista && this._cardConfig?.casa ? `/co_house/arquivos/${encodeURIComponent(this._cardConfig.casa)}/imagens/${encodeURIComponent(vista)}` : "";
+    const foto = vista && this._cardConfig?.casa ? this._versioned(`/co_house/arquivos/${encodeURIComponent(this._cardConfig.casa)}/imagens/${encodeURIComponent(vista)}`) : "";
     // destaque do que ela limpa: a mesma regra da máscara do 3D (o piso do cômodo/área menos os móveis no chão)
     const alvoPl = ativ.length ? sh.comodos.filter((c) => ativ.includes(c.nome)).map((c) => c.pontos)
       : this._roboAreaAtiva?.chao ? (this._roboAreaAtiva.chaos || [this._roboAreaAtiva.chao]) : [];
@@ -4107,6 +4144,10 @@ ${this._layerDefinitions(true).some((l) => l.piscar) ? `        .light-dif { pos
         }
 
         /* Áreas de toque livres (círculo/retângulo) e aparências invisível / ao passar o mouse */
+        .co-cortina-bt.ap-invisivel > *, .co-cortina-bt.ap-hover > * { opacity: 0; transition: opacity .15s; }
+        .co-cortina-bt.ap-hover:hover > *, .co-cortina-bt.ap-hover:focus-visible > *, .co-cortina-bt.ap-hover:active > * { opacity: 1; }
+        .co-cortina-bt.area.ap-hover:hover, .co-cortina-bt.area:focus-visible { box-shadow: inset 0 0 0 2px rgba(255,255,255,.35) !important; }
+        @media (hover: none) { .co-cortina-bt.ap-hover:hover:not(:active) > * { opacity: 0; } .co-cortina-bt.area.ap-hover:hover:not(:active) { box-shadow: none !important; } }
         .light-button.area { border-radius: 50%; }
         .light-button.ap-invisivel ha-icon, .ap-label { display: none; }
         .light-button.ap-hover:not(.area) ha-icon { opacity: 0; transition: opacity .15s; }
@@ -4480,6 +4521,28 @@ ${this._layerDefinitions().some((l) => l.mapBase) ? `        .rgb-defs { positio
       });
     });
     this._ligarRobo();
+    this._ligarCortinas();
+    this._ligarBrilho();
+  }
+
+  // Brilho dos aparelhos (teste, 29/12/2026): ar ligado acende uma luz colorida que bate nos móveis e para neles. Só carrega com sh3d.brilhos
+  _ligarBrilho() {
+    if (!this._config.sh3d?.brilhos?.length) { this._brilho?.fechar(); return; }
+    if (this._brilho) { this._brilho.ligar(); return; }
+    if (this._brilhoPedido) return;
+    this._brilhoPedido = import("/co_house/static/co-house-brilho.js?v=9")
+      .then((m) => { this._brilho = new m.CoBrilho(this); this._brilho.ligar(); })
+      .catch((e) => console.warn("Co-House: brilho não carregou", e));
+  }
+
+  // Cortinas que se movem (piloto, 27/12/2026): só carrega o módulo se a configuração tiver sh3d.cortinas
+  _ligarCortinas() {
+    if (!(this._config.sh3d?.aberturas || this._config.sh3d?.cortinas)?.length) { this._cortinas?.fechar(); return; }
+    if (this._cortinas) { this._cortinas.ligar(); return; }
+    if (this._cortinasPedidas) return;
+    this._cortinasPedidas = import("/co_house/static/co-house-cortinas.js?v=63")
+      .then((m) => { this._cortinas = new m.CoCortinas(this); this._cortinas.ligar(); })
+      .catch((e) => console.warn("Co-House: cortinas não carregaram", e));
   }
 }
 

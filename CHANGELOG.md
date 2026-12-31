@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.0
+- **Portas, janelas e portões que se movem**: ao importar o `.sh3d`, o Co-House reconhece as folhas do projeto e as desenha
+  na planta. Escolha o motor (`cover`) ou o sensor de cada uma. Sem aparelho, tocar na folha abre só naquele navegador.
+- **Cortinas e persianas**: uma por janela, com escolha de tecido e cor (blackout com linho ou voil em duas camadas) e
+  janela com persiana integrada. Tocar no ícone abre o controle. O tecido barra a luz conforme o quanto está fechado.
+- **Brilho dos aparelhos**: TV, forno, abajur e outros iluminam o cômodo quando ligam, sem foto própria.
+- Foto de uma luz regulável acompanha o brilho informado pela lâmpada. O editor avisa quando a luz muda de cor e a foto não.
+- Trocar a câmera do projeto leva botões, indicadores e robô para o mesmo lugar da casa.
+- Importar pergunta se é para atualizar esta casa ou começar do zero. "Começar do zero" guarda a planta de hoje com nome.
+- **Versões**: ficam as 3 últimas e todas as que você guardou com nome (antes, as 20 últimas). Ao atualizar, guarde com
+  nome as antigas que quiser manter.
+- **Privacidade**: a configuração e o histórico da casa não abrem mais sem entrar no Home Assistant. As imagens continuam
+  abrindo pelo endereço, como na pasta `/local`.
+- O card sai das telas ao remover a integração, sem reiniciar. Card novo no painel já vem com a sua casa e tem editor.
+- As fotos da planta devem ser geradas sem portas, janelas e cortinas; planta com fotos antigas continua funcionando.
+- Saiu o cartão de teste "cobertura", que não tinha função.
+- **Reinicie o Home Assistant** depois de atualizar e recarregue a página.
+
 ## 1.0.6
 - Robô (editor): "Ver o que vai mudar" mostra na planta os cortes e as junções antes de aplicar as divisões no robô; o
   corte atravessa o cômodo do robô de ponta a ponta; se o robô recusar, a tela diz o que faltou (sem dizer que bateu).

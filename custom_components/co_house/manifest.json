@@ -1,7 +1,10 @@
 {
   "domain": "co_house",
   "name": "Co-House",
-  "version": "1.0.6",
+  "version": "1.1.0",
+  "categories": [
+    "lighting"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/pvinicius27/Co-House",
   "issue_tracker": "https://github.com/pvinicius27/Co-House/issues",

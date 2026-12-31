@@ -121,6 +121,26 @@ export async function gerarVistaCima(arquivos, op = {}) {
     return obj ? obj.clone(true) : null;
   };
 
+  // Portas e janelas (28/12/2026): só o vão, claro, em cima da parede. A folha aberta do projeto virava um bloco no chão
+  // (o giro dela não está no modelo, só no Sweet Home) e quem mostra porta aberta ou fechada é a planta.
+  const segs = paredes.map((q) => [num(q, "xStart"), num(q, "yStart"), num(q, "xEnd"), num(q, "yEnd"), num(q, "thickness", 10)]);
+  const noVao = (p, elev, larg) => {
+    const ang = num(p, "angle"), u = [Math.cos(ang), Math.sin(ang)], px = num(p, "x"), py = num(p, "y"), alcance = num(p, "depth") / 2 + 30;
+    let melhor = null;
+    for (const [xa, ya, xb, yb, t] of segs) {
+      const l = Math.hypot(xb - xa, yb - ya); if (!l) continue;
+      const d = [(xb - xa) / l, (yb - ya) / l], s = (px - xa) * d[0] + (py - ya) * d[1], fora = Math.abs((px - xa) * -d[1] + (py - ya) * d[0]);
+      if (Math.abs(d[0] * u[0] + d[1] * u[1]) < 0.96 || s < -5 || s > l + 5 || fora > alcance || (melhor && fora >= melhor.fora)) continue;
+      melhor = { fora, d, t, c: [xa + d[0] * s, ya + d[1] * s] };
+    }
+    if (!melhor) return [...p.children].some((q) => q.tagName === "transformation"); // sem parede por perto: folha aberta não entra; o resto segue como móvel
+    const { d, t, c } = melhor, a = larg / 2, b = t / 2 + 0.5, q = (s, o) => new THREE.Vector2(c[0] + d[0] * s - d[1] * o, c[1] + d[1] * s + d[0] * o);
+    const geo = new THREE.ShapeGeometry(new THREE.Shape([q(-a, -b), q(a, -b), q(a, b), q(-a, b)]));
+    geo.rotateX(Math.PI / 2); geo.translate(0, corte + 1, 0);
+    cena.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: elev < 30 ? 0xb9b2a6 : 0xeef1f2, side: THREE.DoubleSide })));
+    return true;
+  };
+
   // Natal (1.0.6): op.semNatal = sem as peças com "natal" no nome (a peça ou o grupo): a vista de fora de época
   // op.decoracao = ids das peças/grupos escolhidos no editor; sem a lista, vale "natal" no nome (projetos antigos)
   const decIds = Array.isArray(op.decoracao) ? new Set(op.decoracao) : null;
@@ -133,6 +153,7 @@ export async function gerarVistaCima(arquivos, op = {}) {
     if (performance.now() - folga > 40) { await ceder(); folga = performance.now(); }
     const elev = num(p, "elevation"), w = num(p, "width"), d = num(p, "depth"), h = num(p, "height");
     if (elev >= corte) continue; // no teto (spots, ar)
+    if (p.tagName === "doorOrWindow" && noVao(p, elev, w)) continue;
     const obj = await modelo(p.getAttribute("model"));
     if (!obj) continue;
     const g = new THREE.Group(); g.add(obj);

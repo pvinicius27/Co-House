@@ -20,17 +20,23 @@ from urllib.parse import quote
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.http import KEY_HASS
+from homeassistant.helpers.typing import ConfigType
 
-from .casa import MAX_IMAGEM, PROTOCOLO, Casa, Conflito, Danificado, Falha, Imagens, casas, pillow_disponivel, recuperar_todas
+from .casa import MAX_IMAGEM, PROTOCOLO, Casa, Conflito, Danificado, Falha, Imagens, arquivo_publico, casas, pillow_disponivel, recuperar_todas
 from .const import CONF_CASA, CONF_NOME, DOMAIN, PAINEL_ICONE, PAINEL_URL, URL_ARQUIVOS, URL_STATIC, VERSAO
 
 _LOG = logging.getLogger(__name__)
 PASTA_WWW = Path(__file__).parent / "www"
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)  # só pela tela (nada no configuration.yaml)
+SCRIPTS = (f"{URL_STATIC}/co-house-card.js?v={VERSAO}",)  # o card
 MSG_DESATUALIZADO = "O Co-House foi atualizado. Recarregue a página (Ctrl+F5) e tente de novo."
 
 
@@ -57,9 +63,24 @@ def _base(hass: HomeAssistant) -> Path:
     return Path(hass.config.path("co_dados", "co_house"))
 
 
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Caminhos, envio de imagem e comandos do websocket: uma vez por execução do HA (não dá para tirar nem repetir). Sem a
+    entrada carregada, os comandos respondem "não carregado"."""
+    await hass.http.async_register_static_paths([StaticPathConfig(URL_STATIC, str(PASTA_WWW), False)])
+    for cmd in (ws_casas, ws_ler, ws_salvar, ws_assinar, ws_imagens, ws_imagem_apagar, ws_historico, ws_restaurar, ws_nomear,
+                ws_rascunho_descartar, ws_robo):
+        websocket_api.async_register_command(hass, cmd)
+    hass.http.register_view(VistaImagem())
+    hass.http.register_view(VistaArquivo())
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: CoHouseConfigEntry) -> bool:
     base = _base(hass)
-    await hass.async_add_executor_job(lambda: base.mkdir(parents=True, exist_ok=True))
+    try:
+        await hass.async_add_executor_job(lambda: base.mkdir(parents=True, exist_ok=True))
+    except OSError as e:  # disco cheio ou fora do ar: o HA tenta de novo sozinho
+        raise ConfigEntryNotReady(f"Co-House: não deu para usar a pasta {base}: {e}") from e
     # publicação que ficou pela metade (HA caiu durante um Salvar): termina antes de qualquer leitura
     try:
         feitas = await hass.async_add_executor_job(recuperar_todas, base)
@@ -69,21 +90,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoHouseConfigEntry) -> b
         _LOG.exception("Co-House: não deu para conferir gravações pela metade")
     entry.runtime_data = DadosCoHouse(base=base)
 
-    # caminhos, card e comandos ws se registram uma vez por execução do HA (não dá para registrar de novo ao recarregar a
-    # entrada): essa marca é do HA inteiro, não da entrada, por isso fica em hass.data
-    if not hass.data.get(f"{DOMAIN}_registrado"):
-        await hass.http.async_register_static_paths([
-            StaticPathConfig(URL_STATIC, str(PASTA_WWW), False),
-            StaticPathConfig(URL_ARQUIVOS, str(base), False),
-        ])
-        add_extra_js_url(hass, f"{URL_STATIC}/co-house-card.js?v={VERSAO}")
-        # piloto Lit + TypeScript (0.12): card à parte, só aparece se o usuário o puser num painel
-        add_extra_js_url(hass, f"{URL_STATIC}/co-house-cobertura.js?v={VERSAO}")
-        for cmd in (ws_casas, ws_ler, ws_salvar, ws_assinar, ws_imagens, ws_imagem_apagar, ws_historico, ws_restaurar,
-                    ws_rascunho_descartar, ws_robo):
-            websocket_api.async_register_command(hass, cmd)
-        hass.http.register_view(VistaImagem())
-        hass.data[f"{DOMAIN}_registrado"] = True
+    # o card entra em todas as telas (sem adicionar recurso) enquanto a entrada está carregada
+    for url in SCRIPTS:
+        add_extra_js_url(hass, url)
 
     # item da barra lateral: a planta da casa (e o assistente para montá-la). Se falhar, o card segue funcionando.
     try:
@@ -100,6 +109,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: CoHouseConfigEntry) -> b
 async def async_unload_entry(hass: HomeAssistant, entry: CoHouseConfigEntry) -> bool:
     from homeassistant.components.frontend import async_remove_panel
     async_remove_panel(hass, PAINEL_URL)
+    for url in SCRIPTS:
+        remove_extra_js_url(hass, url)
     return True
 
 
@@ -145,7 +156,7 @@ async def ws_ler(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg:
     if base is None:
         return
     entrada = _entrada(hass)
-    casa = msg.get("casa") or (entrada.data.get(CONF_CASA) if entrada else None)
+    casa = msg.get("casa") or (entrada.data.get(CONF_CASA) if entrada else None) or ""
     try:
         config, revisao = await hass.async_add_executor_job(Casa(base, casa).ler_com_revisao)
     except Danificado as e:
@@ -161,7 +172,7 @@ async def ws_ler(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg:
 @websocket_api.websocket_command({
     vol.Required("type"): "co_house/salvar", vol.Required("casa"): str, vol.Required("config"): dict,
     vol.Optional("revisao"): str, vol.Optional("forcar", default=False): bool, vol.Optional("sessao"): str,
-    vol.Optional("apagar", default=[]): [str], vol.Optional("protocolo"): int,
+    vol.Optional("apagar", default=[]): [str], vol.Optional("protocolo"): int, vol.Optional("guardar_como"): str,
 })
 @websocket_api.async_response
 async def ws_salvar(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
@@ -173,7 +184,8 @@ async def ws_salvar(hass: HomeAssistant, conn: websocket_api.ActiveConnection, m
         return
     try:
         salvo, revisao = await hass.async_add_executor_job(
-            lambda: Casa(base, msg["casa"]).publicar(msg["config"], msg["revisao"], msg["forcar"], msg.get("sessao"), msg["apagar"]))
+            lambda: Casa(base, msg["casa"]).publicar(msg["config"], msg["revisao"], msg["forcar"], msg.get("sessao"), msg["apagar"],
+                                                  msg.get("guardar_como")))
     except Conflito as e:
         conn.send_error(msg["id"], "conflito", str(e))
         return
@@ -213,6 +225,23 @@ async def ws_historico(hass: HomeAssistant, conn: websocket_api.ActiveConnection
         conn.send_result(msg["id"], {"versoes": await hass.async_add_executor_job(Casa(base, msg["casa"]).historico)})
     except Falha as e:
         conn.send_error(msg["id"], "falha", str(e))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "co_house/nomear", vol.Required("casa"): str,
+                                  vol.Required("arquivo"): str, vol.Required("nome"): str, vol.Optional("protocolo"): int})
+@websocket_api.async_response
+async def ws_nomear(hass: HomeAssistant, conn: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Versões: dá nome a uma planta guardada (não some com o tempo). Nome vazio tira o nome."""
+    base = _ativa(hass, conn, msg)
+    if base is None or not _protocolo_ok(conn, msg):
+        return
+    try:
+        await hass.async_add_executor_job(Casa(base, msg["casa"]).nomear, msg["arquivo"], msg["nome"])
+    except Falha as e:
+        conn.send_error(msg["id"], "falha", str(e))
+        return
+    conn.send_result(msg["id"], {"ok": True})
 
 
 @websocket_api.require_admin
@@ -262,7 +291,7 @@ class VistaImagem(HomeAssistantView):
     requires_auth = True
 
     async def post(self, request: web.Request) -> web.Response:
-        hass: HomeAssistant = request.app["hass"]
+        hass = request.app[KEY_HASS]
         user = request.get("hass_user")
         if not user or not user.is_admin:
             return self.json({"ok": False, "mensagem": "Só o administrador pode enviar imagens."}, status_code=403)
@@ -283,6 +312,20 @@ class VistaImagem(HomeAssistantView):
         except Falha as e:
             return self.json({"ok": False, "mensagem": str(e)}, status_code=400)
         return self.json({"ok": True, **info})
+
+
+class VistaArquivo(HomeAssistantView):
+    """Entrega só as fotos da casa (imagens, miniaturas e rascunhos). Sem login, porque a foto da página não manda o login;
+    a planta (config.json), o histórico e o cofre não saem por aqui: só pelo websocket, que exige login."""
+
+    url = URL_ARQUIVOS + "/{casa}/{resto:.*}"
+    name = "co_house:arquivos"
+    requires_auth = False
+
+    async def get(self, request: web.Request, casa: str, resto: str) -> web.StreamResponse:
+        hass = request.app[KEY_HASS]
+        p = await hass.async_add_executor_job(arquivo_publico, _base(hass), casa, resto)
+        return web.FileResponse(p) if p else web.Response(status=404)
 
 
 def _gerar_miniaturas(hass: HomeAssistant, imgs: Imagens, faltam: list[dict[str, Any]], sessao: str | None) -> None:
